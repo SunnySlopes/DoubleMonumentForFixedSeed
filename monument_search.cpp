@@ -97,6 +97,10 @@ constexpr int MONUMENT_BOX = 58;
 // Chunk size in regions. RNG generates chunk+halo positions cheaply; expensive sampling runs only on pre-screened candidates. Dedup: group members are pairwise <= 336 < 512, so the group lies in the window of the chunk holding its lexicographically smallest in-range member; emit once there, border groups covered by halo.
 constexpr int CHUNK = 64;
 
+// The world border sits at +-29999984 blocks, i.e. inside region +-58594: nothing generates
+// beyond it.
+constexpr int WORLD_REGION_EDGE = 58594;
+
 inline bool lexLessPos(int ax, int az, int bx, int bz)
 {
     return ax != bx ? ax < bx : az < bz;
@@ -110,8 +114,29 @@ inline bool groupLinked(const MonumentBlockPos &a, const MonumentBlockPos &b)
     return adx * adx + adz * adz <= GROUP_LINK_DIST_SQ;
 }
 
-bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
+// Coverage of a pair/triple subset of a group: the placement table when it hits, the exact
+// solver otherwise (the table misses for placements outside the region structure).
+static int subCoverage(const MonumentBlockPos *sub, int m)
 {
+    const int v = monument_pattern_single(m, sub, nullptr, nullptr);
+    return v >= 0 ? v : monument_afk_coverage(sub, m, MONUMENT_BOX, MONUMENT_BOX, nullptr, nullptr);
+}
+
+// 1 when some pair/triple subset placement reaches `area` with two dummies.
+static int subDualReaches(const MonumentBlockPos *sub, int m, int area)
+{
+    const int da = monument_pattern_dual_area(m, sub);
+    return da >= 0 ? da >= area
+                   : monument_afk_coverage_dual_reaches(sub, m, MONUMENT_BOX, MONUMENT_BOX, area);
+}
+
+bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn,
+               const MonumentBlockPos *ctxAll, int nCtxAll)
+{
+    // nn = the linked group (<= 4); ctxAll = every monument in the anchor cell's 3x3 region
+    // neighbourhood (the group is a subset). The gate ceiling and its prefilter run over the
+    // CONTEXT: the winning 257x257 footprint may also touch neighbouring monuments outside
+    // the linked group (the pseudo-quintuple signal).
     // Skip expensive work once the result queue is full (geometry-only searches produce astronomically many candidates)
     if (ctx.out->full())
         return false;
@@ -132,7 +157,6 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
 
     // the filter basis is always computed, even if its switch is off
     const bool wantDual = (modes & 2) != 0 || filterMode == 1;
-    const bool wantGate = (modes & 4) != 0 || filterMode == 2;
 
     // Early reject: group coverage <= sum_i min_{j!=i} U2(dist_ij). Only the filter basis may
     // reject; the gate ceiling has no cheap bound, so it disables the prefilter.
@@ -155,10 +179,12 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
             return false;
         if (filterMode == 1 && 2 * bound <= areaMin)
             return false;
-        // gate ceiling: the pairwise two-box-ceiling bound (exact for 2 boxes, valid for more)
-        // rejects most hopeless groups without running the O(W*H) sliding window
+        // gate ceiling bound: no 257x257 footprint can touch more boxes than this, so the
+        // context ceiling cannot exceed count * ax * az
         if (filterMode == 2 &&
-            monument_group_upper_bound(pts, nn, MONUMENT_BOX, MONUMENT_BOX) <= areaMin)
+            (long long) monument_window_box_count(ctxAll, nCtxAll, MONUMENT_BOX, MONUMENT_BOX) *
+                    ((long long) MONUMENT_BOX * MONUMENT_BOX) <=
+                areaMin)
             return false;
     }
 
@@ -172,14 +198,21 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
 
     // Single-dummy optimum: always computed (columns + dual baseline).
     int afkX = 0, afkZ = 0;
-    int singleArea = monument_afk_coverage(pts, nn, MONUMENT_BOX, MONUMENT_BOX, &afkX, &afkZ);
+    int singleArea = nn <= 3 ? monument_pattern_single(nn, pts, &afkX, &afkZ) : -1;
+    if (singleArea < 0)
+        singleArea = monument_afk_coverage(pts, nn, MONUMENT_BOX, MONUMENT_BOX, &afkX, &afkZ);
 
     // Single-mode pseudo filter (cheap subset solves) runs before the expensive dual/gate
     // computations so that groups failing the single threshold are rejected immediately.
     bool singleKeep = true;
+    // A quadruple dropped because one of its triples reaches the same area is reported as
+    // that triple instead: the search suppresses the triples of a quad (a reported quad
+    // would else be listed four times), so dropping both would hide the place entirely.
+    MonumentBlockPos reachingTriple[3];
+    bool quadRedundant = false;
     if (filterMode == 0 && nn >= 3) {
         for (int skip = 0; skip < nn && singleKeep; skip++) {
-            MonumentBlockPos sub[3];
+            MonumentBlockPos sub[4];
             int m = 0;
             long long subBound = 0;
             for (int i = 0; i < nn; i++) {
@@ -202,8 +235,14 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
             }
             if (subBound < singleArea)
                 continue;
-            if (monument_afk_coverage(sub, m, MONUMENT_BOX, MONUMENT_BOX, nullptr, nullptr) >= singleArea)
+            if (subCoverage(sub, m) >= singleArea) {
                 singleKeep = false;
+                if (nn == 4) {
+                    for (int i = 0; i < 3; i++)
+                        reachingTriple[i] = sub[i];
+                    quadRedundant = true;
+                }
+            }
         }
     }
 
@@ -223,7 +262,7 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
     // for threshold; defer to post-acceptance otherwise.
     int areaMax = 0, areaMaxX = 0, areaMaxZ = 0;
     if (filterMode == 2) {
-        areaMax = monument_group_max_area(pts, nn, MONUMENT_BOX, MONUMENT_BOX,
+        areaMax = monument_group_max_area(ctxAll, nCtxAll, MONUMENT_BOX, MONUMENT_BOX,
                                           &areaMaxX, &areaMaxZ);
         if (areaMin > 0 && areaMax <= areaMin)
             return false;
@@ -235,13 +274,26 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
     int dualX1 = 0, dualZ1 = 0, dualX2 = 0, dualZ2 = 0;
     int dualSingleArea = 0, dualSingleX = 0, dualSingleZ = 0;
     if (wantDual) {
-        dualArea = monument_afk_coverage_dual(pts, nn, MONUMENT_BOX, MONUMENT_BOX,
-                                              &dualX1, &dualZ1, &dualX2, &dualZ2,
-                                              &dualSingleArea, &dualSingleX, &dualSingleZ);
+        if (nn == 3) {
+            const int da = monument_pattern_dual(3, pts, &dualX1, &dualZ1, &dualX2, &dualZ2,
+                                                 &dualSingleX, &dualSingleZ);
+            if (da >= 0) {
+                dualArea = da;
+                dualSingleArea = singleArea; // build-time invariant: sd == single
+            } else {
+                dualArea = monument_afk_coverage_dual(pts, nn, MONUMENT_BOX, MONUMENT_BOX,
+                                                      &dualX1, &dualZ1, &dualX2, &dualZ2,
+                                                      &dualSingleArea, &dualSingleX, &dualSingleZ);
+            }
+        } else {
+            dualArea = monument_afk_coverage_dual(pts, nn, MONUMENT_BOX, MONUMENT_BOX,
+                                                  &dualX1, &dualZ1, &dualX2, &dualZ2,
+                                                  &dualSingleArea, &dualSingleX, &dualSingleZ);
+        }
         dualBetter = dualArea > singleArea;
         if (dualBetter && nn >= 3) {
             for (int skip = 0; skip < nn && dualBetter; skip++) {
-                MonumentBlockPos sub[3];
+                MonumentBlockPos sub[4];
                 int m = 0;
                 long long subBound = 0;
                 for (int i = 0; i < nn; i++) {
@@ -264,15 +316,21 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
                 }
                 if (2 * subBound < dualArea)
                     continue;
-                if (monument_afk_coverage_dual_reaches(sub, m, MONUMENT_BOX, MONUMENT_BOX, dualArea))
+                if (subDualReaches(sub, m, dualArea)) {
                     dualBetter = false; // removed member adds nothing: pseudo-group
+                    if (nn == 4 && filterMode == 1) { // the dual area decides acceptance
+                        for (int i = 0; i < 3; i++)
+                            reachingTriple[i] = sub[i];
+                        quadRedundant = true;
+                    }
+                }
             }
         }
     }
 
     // Gate ceiling for surviving groups (deferred from above for filterMode 0/1)
-    if (!wantGate && areaMax == 0) {
-        areaMax = monument_group_max_area(pts, nn, MONUMENT_BOX, MONUMENT_BOX,
+    if (filterMode != 2 && areaMax == 0) {
+        areaMax = monument_group_max_area(ctxAll, nCtxAll, MONUMENT_BOX, MONUMENT_BOX,
                                           &areaMaxX, &areaMaxZ);
     }
 
@@ -286,8 +344,12 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn)
         pass = dualBetter && dualArea > areaMin;
     else
         pass = areaMax > areaMin;
-    if (!pass)
+    if (!pass) {
+        // (not in the quads-only search: the user asked for quadruples there)
+        if (quadRedundant && ctx.cfg.pairLevel == 3)
+            return emitGroup(ctx, reachingTriple, 3, ctxAll, nCtxAll);
         return false;
+    }
 
     PairHit hit;
     if (dualBetter) {
@@ -417,6 +479,15 @@ void processChunk(
                             return;
 
                         MonumentBlockPos pair[2] = {{p.x, p.z}, {q.x, q.z}};
+                        MonumentBlockPos ctxAll[9];
+                        int nCtx = 0;
+                        for (int cdx = -1; cdx <= 1; cdx++) {
+                            for (int cdz = -1; cdz <= 1; cdz++) {
+                                const RegionPos &r = win[(size_t) (lx + cdx) * W + (lz + cdz)];
+                                if (r.ok)
+                                    ctxAll[nCtx++] = MonumentBlockPos{r.x, r.z};
+                            }
+                        }
                         PairHit hit;
                         hit.x = (p.x + q.x) / 2;
                         hit.z = (p.z + q.z) / 2;
@@ -427,11 +498,16 @@ void processChunk(
                         hit.dx = std::abs(q.x - p.x);
                         hit.dz = std::abs(q.z - p.z);
                         hit.count = 2;
-                        hit.area = monument_afk_coverage(pair, 2, MONUMENT_BOX,
-                                                         MONUMENT_BOX, nullptr, nullptr);
+                        {
+                            const int pa = monument_pattern_single(2, pair, nullptr, nullptr);
+                            hit.area = pa >= 0 ? pa
+                                           : monument_afk_coverage(pair, 2, MONUMENT_BOX,
+                                                                   MONUMENT_BOX, nullptr, nullptr);
+                        }
                         hit.singleArea = hit.area;
-                        // pairs always fit one footprint, so this is 2*58*58
-                        hit.areaMax = monument_group_max_area(pair, 2, MONUMENT_BOX, MONUMENT_BOX,
+                        // one-gate ceiling over the pair AND its neighbourhood context
+                        hit.areaMax = monument_group_max_area(ctxAll, nCtx, MONUMENT_BOX,
+                                                              MONUMENT_BOX,
                                                               &hit.areaMaxX, &hit.areaMaxZ);
                         hit.dual = false;
                         ctx.out->addResult(hit);
@@ -443,6 +519,18 @@ void processChunk(
                     }
                 }
                 continue;
+            }
+
+            // context: every monument in the 3x3 region neighbourhood (the gate footprint
+            // may reach neighbours outside the linked group)
+            MonumentBlockPos ctxAll[9];
+            int nCtx = 0;
+            for (int cdx = -1; cdx <= 1; cdx++) {
+                for (int cdz = -1; cdz <= 1; cdz++) {
+                    const RegionPos &q = win[(size_t) (lx + cdx) * W + (lz + cdz)];
+                    if (q.ok)
+                        ctxAll[nCtx++] = MonumentBlockPos{q.x, q.z};
+                }
             }
 
             // 3/4: c must be the lexicographically smallest in-range member
@@ -499,7 +587,7 @@ void processChunk(
                 pts[1] = nbrs[i].pos;
                 pts[2] = nbrs[j].pos;
                 pts[3] = nbrs[k].pos;
-                emitGroup(ctx, pts, 4);
+                emitGroup(ctx, pts, 4, ctxAll, nCtx);
             };
 
             if (level == 3) {
@@ -539,7 +627,15 @@ void processChunk(
                             continue;
                         pts[1] = nbrs[i].pos;
                         pts[2] = nbrs[j].pos;
-                        emitGroup(ctx, pts, 3);
+                        emitGroup(ctx, pts, 3, ctxAll, nCtx);
+                    }
+                }
+            } else if (level == 4) {
+                for (int i = 0; i < nn; i++) {
+                    for (int j = i + 1; j < nn; j++) {
+                        for (int k = j + 1; k < nn; k++) {
+                            emitQuad(i, j, k);
+                        }
                     }
                 }
             } else { // level == 4
@@ -558,10 +654,23 @@ void processChunk(
 } // namespace
 
 void runMonumentSearch(
-    const MonumentSearchConfig &cfg,
+    const MonumentSearchConfig &requested,
     Progress *progress,
     ThreadSafeResults<PairHit> &out,
     int numThreads) {
+    // Nothing generates beyond the world border (region +-58594), so a range reaching past it
+    // is cut to the world. The UI lets the user confirm such a range, and uncut it could
+    // overflow the centre below or the chunk table further down.
+    MonumentSearchConfig cfg = requested;
+    cfg.minX = std::max(cfg.minX, -WORLD_REGION_EDGE);
+    cfg.maxX = std::min(cfg.maxX, WORLD_REGION_EDGE);
+    cfg.minZ = std::max(cfg.minZ, -WORLD_REGION_EDGE);
+    cfg.maxZ = std::min(cfg.maxZ, WORLD_REGION_EDGE);
+    if (cfg.minX > cfg.maxX)
+        cfg.minX = cfg.maxX; // entirely outside the world: an empty range
+    if (cfg.minZ > cfg.maxZ)
+        cfg.minZ = cfg.maxZ;
+
     SearchContext ctx;
     ctx.cfg = cfg;
     ctx.progress = progress;
@@ -573,6 +682,7 @@ void runMonumentSearch(
     // Pairwise joint-coverage upper bound table (built once per process, ~100ms)
     if (cfg.pairLevel >= 3)
         monument_ensure_pair_upper_bounds();
+    monument_pattern_tables_init();
 
     // Regions are never materialized: process 64x64 chunks sorted by distance to the search centre
     // long long: full-world width*height (~1.4e10 regions) overflows 32-bit long on Windows (LLP64)
