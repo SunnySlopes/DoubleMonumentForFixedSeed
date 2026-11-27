@@ -41,6 +41,9 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private static final int DEFAULT_MIN_GROUP_AREA = 2 * 58 * 58;
     /** Manual threshold bounds: lower = optimal 2-pair area, upper = theoretical 4-pair max */
     private static final int MIN_GROUP_AREA_MIN = 2 * 58 * 58;
+    // 4 full boxes is a hard ceiling for every area basis: structure spacing puts at most one
+    // monument per 512-block region and any 257x257 footprint can only touch monuments from a
+    // 2x2 region block, so no configuration exceeds 4*58*58
     private static final int MIN_GROUP_AREA_MAX = 4 * 58 * 58 - 1;
 
     private JTabbedPane tabbedPane;
@@ -92,8 +95,10 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JPanel batchAreaPanel;
     private JPanel batchModePanel;
     private JCheckBox searchMinAreaCheckBox;
-    private boolean updatingAreaTypeCombo = false;
     private JComboBox<String> searchAreaTypeComboBox;
+    /** Search-mode bit of each dropdown item (rebuilt with the item list). */
+    private int[] searchAreaTypeModes = new int[0];
+    private int[] batchAreaTypeModes = new int[0];
     private JCheckBox searchSingleModeCheckBox;
     private JCheckBox searchDualModeCheckBox;
     private JCheckBox searchGateModeCheckBox;
@@ -241,12 +246,14 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     /** Which computed area the threshold is compared against (0 single, 1 dual, 2 gate). */
     private int selectedFilterMode() {
-        JComboBox<String> combo = isBatchSearchRunning ? batchAreaTypeComboBox : searchAreaTypeComboBox;
-        if (combo == null) {
-            return 0;
+        int mode = selectedAreaTypeMode(isBatchSearchRunning);
+        if (mode < 0) {
+            // empty dropdown: fall back to the first enabled area so the search still has a basis
+            int[] modes = checkedModes(isBatchSearchRunning);
+            mode = modes.length > 0 ? modes[0] : MonumentFinderBridge.SEARCH_SINGLE;
         }
-        int idx = combo.getSelectedIndex();
-        return idx < 0 ? 0 : Math.min(idx, 2);
+        return mode == MonumentFinderBridge.SEARCH_DUAL ? 1
+                : mode == MonumentFinderBridge.SEARCH_GATE ? 2 : 0;
     }
 
     private static int modesOf(JCheckBox single, JCheckBox dual, JCheckBox gate) {
@@ -270,41 +277,121 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
     }
 
-    /**
-     * The area-type dropdown only has a meaning with exactly one mode enabled: it then mirrors
-     * that mode. With several modes enabled the dropdown is greyed out (the shared threshold is
-     * compared against each enabled mode's own area).
-     */
-    /** Rebuilds the area-type combo to only show options for the checked search modes. */
-    private void updateAreaTypeComboItems(boolean batch, int modes) {
-        updatingAreaTypeCombo = true;
-        JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
-        if (combo == null) return;
-        String cur = combo.getSelectedItem() != null ? combo.getSelectedItem().toString() : null;
-        combo.removeAllItems();
-        if ((modes & 1) != 0) combo.addItem(getString("area.single"));
-        if ((modes & 2) != 0) combo.addItem(getString("area.dual"));
-        if ((modes & 4) != 0) combo.addItem(getString("area.gate"));
-        if (combo.getItemCount() == 1) {
-            combo.setSelectedIndex(0);
-        } else if (cur != null) {
-            for (int i = 0; i < combo.getItemCount(); i++) {
-                if (combo.getItemAt(i).equals(cur)) { combo.setSelectedIndex(i); break; }
-            }
-        }
-        updatingAreaTypeCombo = false;
+    /** Label of one area type (mode = the search-mode bit). */
+    private String areaTypeLabel(int mode) {
+        return getString(mode == MonumentFinderBridge.SEARCH_DUAL ? "area.dual"
+                : mode == MonumentFinderBridge.SEARCH_GATE ? "area.gate" : "area.single");
     }
 
-    private void syncAreaTypeWithMode(boolean batch, int modes) {
-        updateAreaTypeComboItems(batch, modes);
+    /** Enabled search modes in the fixed single / dual / gate order. */
+    private int[] checkedModes(boolean batch) {
+        int modes = batch
+                ? modesOf(batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox)
+                : modesOf(searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox);
+        int[] out = new int[Integer.bitCount(modes)];
+        int k = 0;
+        for (int bit : new int[]{MonumentFinderBridge.SEARCH_SINGLE, MonumentFinderBridge.SEARCH_DUAL,
+                MonumentFinderBridge.SEARCH_GATE}) {
+            if ((modes & bit) != 0) {
+                out[k++] = bit;
+            }
+        }
+        return out;
+    }
+
+    /** Area type currently selected in the dropdown (-1 when it is empty). */
+    private int selectedAreaTypeMode(boolean batch) {
+        return selectedModeOf(batch ? batchAreaTypeComboBox : searchAreaTypeComboBox,
+                batch ? batchAreaTypeModes : searchAreaTypeModes);
+    }
+
+    /** Enabled modes of the three switches, in single / dual / gate order (pure, testable). */
+    static int[] checkedModesOf(JCheckBox single, JCheckBox dual, JCheckBox gate) {
+        int modes = 0;
+        if (single != null && single.isSelected()) modes |= MonumentFinderBridge.SEARCH_SINGLE;
+        if (dual != null && dual.isSelected()) modes |= MonumentFinderBridge.SEARCH_DUAL;
+        if (gate != null && gate.isSelected()) modes |= MonumentFinderBridge.SEARCH_GATE;
+        int[] out = new int[Integer.bitCount(modes)];
+        int k = 0;
+        for (int bit : new int[]{MonumentFinderBridge.SEARCH_SINGLE, MonumentFinderBridge.SEARCH_DUAL,
+                MonumentFinderBridge.SEARCH_GATE}) {
+            if ((modes & bit) != 0) out[k++] = bit;
+        }
+        return out;
+    }
+
+    /** Mode of the selected dropdown item (-1 when nothing is selected). */
+    static int selectedModeOf(JComboBox<String> combo, int[] modes) {
+        if (combo == null || modes == null) return -1;
+        int idx = combo.getSelectedIndex();
+        return idx >= 0 && idx < modes.length ? modes[idx] : -1;
+    }
+
+    /**
+     * Rebuilds the dropdown items from {@code modes} and restores the previous selection when it
+     * is still offered (otherwise the selection stays empty). Pure helper so the linkage can be
+     * tested without a window.
+     */
+    static void rebuildComboItems(JComboBox<String> combo, int[] modes,
+                                  java.util.function.IntFunction<String> label, int keepMode) {
+        if (combo == null) return;
+        combo.removeAllItems();
+        for (int mode : modes) combo.addItem(label.apply(mode));
+        if (keepMode < 0) {
+            // nothing was selected before: default to the first enabled area
+            if (combo.getItemCount() > 0) combo.setSelectedIndex(0);
+            return;
+        }
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == keepMode) {
+                combo.setSelectedIndex(i);
+                return;
+            }
+        }
+        // the previously selected area was unchecked: leave the selection empty
+        combo.setSelectedIndex(-1);
+    }
+
+    /**
+     * Rebuilds the area-type dropdown from the search-mode switches: only enabled areas are
+     * offered (an area has to be computed before it can serve as the threshold basis),
+     * unchecking an area removes it - an empty selection stays empty - and the dropdown never
+     * toggles the switches back.
+     */
+    private void syncAreaTypeCombo(boolean batch) {
         JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
         if (combo == null) {
             return;
         }
+        int keep = selectedAreaTypeMode(batch);
+        int[] modes = checkedModes(batch);
+        if (batch) {
+            batchAreaTypeModes = modes;
+        } else {
+            searchAreaTypeModes = modes;
+        }
+        rebuildComboItems(combo, modes, this::areaTypeLabel, keep);
         boolean areaOn = batch
                 ? batchMinAreaCheckBox != null && batchMinAreaCheckBox.isSelected()
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
-        combo.setEnabled(areaOn);
+        combo.setEnabled(areaOn && modes.length > 0);
+    }
+
+    /** Restores the saved threshold basis (the mode switches are restored first). */
+    private void getFilterMode(java.util.prefs.Preferences p, String key, boolean batch) {
+        int mode = p.getInt(key, -1);
+        syncAreaTypeCombo(batch);
+        if (mode < 0) {
+            return;
+        }
+        int[] modes = batch ? batchAreaTypeModes : searchAreaTypeModes;
+        JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == mode) {
+                combo.setSelectedIndex(i);
+                return;
+            }
+        }
     }
 
     /** Field + dropdown follow the area-filter checkbox; a running search disables everything. */
@@ -312,17 +399,12 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         boolean on = batch
                 ? batchMinAreaCheckBox != null && batchMinAreaCheckBox.isSelected()
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
-        int modes = modesOf(
-                batch ? batchSingleModeCheckBox : searchSingleModeCheckBox,
-                batch ? batchDualModeCheckBox : searchDualModeCheckBox,
-                batch ? batchGateModeCheckBox : searchGateModeCheckBox);
-        boolean oneMode = Integer.bitCount(modes) == 1;
         if (batch) {
             if (batchMinGroupAreaField != null) batchMinGroupAreaField.setEnabled(on);
-            if (batchAreaTypeComboBox != null) batchAreaTypeComboBox.setEnabled(on && oneMode);
+            if (batchAreaTypeComboBox != null) batchAreaTypeComboBox.setEnabled(on && batchAreaTypeComboBox.getItemCount() > 0);
         } else {
             if (searchMinGroupAreaField != null) searchMinGroupAreaField.setEnabled(on);
-            if (searchAreaTypeComboBox != null) searchAreaTypeComboBox.setEnabled(on && oneMode);
+            if (searchAreaTypeComboBox != null) searchAreaTypeComboBox.setEnabled(on && searchAreaTypeComboBox.getItemCount() > 0);
         }
     }
 
@@ -497,7 +579,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             getBool(p, "s.biome", biomeCheckCheckBox);
             getBool(p, "s.minAreaOn", searchMinAreaCheckBox);
             getMode(p, "s.mode", searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox);
-            getCombo(p, "s.filter", searchAreaTypeComboBox);
+            getFilterMode(p, "s.filterMode", false);
             getBool(p, "s.squareOn", squareSideCheckBox);
             getText(p, "s.square", squareSideField);
             getText(p, "b.threads", batchThreadCountField);
@@ -511,7 +593,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             getBool(p, "b.biome", batchBiomeCheckCheckBox);
             getBool(p, "b.minAreaOn", batchMinAreaCheckBox);
             getMode(p, "b.mode", batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox);
-            getCombo(p, "b.filter", batchAreaTypeComboBox);
+            getFilterMode(p, "b.filterMode", true);
             getBool(p, "b.squareOn", batchSquareSideCheckBox);
             getText(p, "b.square", batchSquareSideField);
         } catch (Throwable ignored) {
@@ -535,10 +617,11 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (single == null || dual == null || gate == null) {
             return;
         }
+        // stored as a bitmask: any combination of the three switches
         int mode = p.getInt(key, MonumentFinderBridge.SEARCH_SINGLE);
-        single.setSelected(mode == MonumentFinderBridge.SEARCH_SINGLE);
-        dual.setSelected(mode == MonumentFinderBridge.SEARCH_DUAL);
-        gate.setSelected(mode == MonumentFinderBridge.SEARCH_GATE);
+        single.setSelected((mode & MonumentFinderBridge.SEARCH_SINGLE) != 0);
+        dual.setSelected((mode & MonumentFinderBridge.SEARCH_DUAL) != 0);
+        gate.setSelected((mode & MonumentFinderBridge.SEARCH_GATE) != 0);
     }
 
     /** Area filter row and the search-mode switches are shown only for pair level 3/4. */
@@ -560,8 +643,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     }
 
     /**
-     * Area threshold for 3/4 groups: 0 when the filter is off (or for pair level 2), otherwise the
-     * field value in [6728, 13455]; -1 (invalid) makes the caller block the search.
+     * Area threshold for 3/4 groups: 0 when the filter is off (or for pair level 2), otherwise
+     * the field value in [6728, 13455]; -1 (invalid) makes the caller block the search.
      */
     private int readMinGroupArea(JComboBox<String> levelCombo, JTextField field, boolean enabled) {
         if (getSelectedPairLevel(levelCombo) < 3 || !enabled) {
@@ -668,22 +751,9 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.weightx = 1.0;
         searchAreaPanel = new JPanel(new BorderLayout(4, 0));
-        searchAreaTypeComboBox = new JComboBox<>(new String[]{
-                getString("area.single"), getString("area.dual"), getString("area.gate")});
-        searchAreaTypeComboBox.addActionListener(e -> {
-            if (updatingAreaTypeCombo || searchSingleModeCheckBox == null) {
-                return;
-            }
-            // picking an area type also enables that mode (the others stay as they are)
-            int idx = searchAreaTypeComboBox.getSelectedIndex();
-            if (idx == 0) {
-                searchSingleModeCheckBox.setSelected(true);
-            } else if (idx == 1) {
-                searchDualModeCheckBox.setSelected(true);
-            } else if (idx == 2) {
-                searchGateModeCheckBox.setSelected(true);
-            }
-        });
+        // Pure filter-basis selector: it never touches the search-mode switches below (the area
+        // the threshold is compared against is computed even when its switch is off).
+        searchAreaTypeComboBox = new JComboBox<>(); // filled from the mode switches
         searchAreaPanel.add(searchAreaTypeComboBox, BorderLayout.WEST);
         searchMinGroupAreaField = new JTextField(String.valueOf(DEFAULT_MIN_GROUP_AREA), 8);
         searchAreaPanel.add(searchMinGroupAreaField, BorderLayout.CENTER);
@@ -852,7 +922,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         biomeCheckCheckBox.setSelected(true);
         inputPanel.add(biomeCheckCheckBox, gbc);
 
-        // Search mode for 3/4 groups: single dummy / dual dummy / single gate (exclusive)
+        // Search modes for 3/4 groups: single dummy / dual dummy / single gate (any combination)
         gbc.gridx = 0;
         gbc.gridy = 13;
         gbc.gridwidth = 2;
@@ -862,8 +932,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         for (JCheckBox box : new JCheckBox[]{searchSingleModeCheckBox, searchDualModeCheckBox,
                 searchGateModeCheckBox}) {
             box.setFont(getLoadedFont());
-            box.addActionListener(e -> syncAreaTypeWithMode(false,
-                    modesOf(searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox)));
+            box.addActionListener(e -> syncAreaTypeCombo(false));
         }
         searchSingleModeCheckBox.setSelected(true);
         searchModePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
@@ -873,6 +942,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchModePanel.setVisible(false);
         inputPanel.add(searchModePanel, gbc);
         gbc.gridwidth = 1;
+        syncAreaTypeCombo(false); // dropdown offers exactly the enabled areas
 
         JPanel buttonPanel = new JPanel(new GridLayout(1, 0, 4, 2)); // all buttons stay visible when narrow
         searchStartButton = new JButton(getString("button.startSearch"));
@@ -1258,26 +1328,25 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     }
 
     /**
-     * 检查搜索区域的 region 面积是否在允许范围内。
-     * 面积 = (MaxX - MinX) * (MaxZ - MinZ)，超过 1024×1024 时弹出提示并拒绝搜索。
+     * 搜索区域需要用户确认时弹窗询问：面积超过 58594×58594（恰好等于不算），或范围超出世界边界。
+     * 确认后照常搜索（超出世界的部分由原生层裁掉）。
      *
-     * @return true 表示面积合法，可以继续搜索
+     * @return true 表示可以继续搜索
      */
     private boolean validateSearchArea(int minX, int maxX, int minZ, int maxZ) {
-        long width = (long) maxX - minX;
-        long height = (long) maxZ - minZ;
-        long limit = MonumentSearchRunner.MAX_SEARCH_REGION_AREA;
-        // Check each dimension first so the multiplication below cannot overflow.
-        boolean tooLarge = width > limit || height > limit || width * height > limit;
-        if (tooLarge) {
-            JOptionPane.showMessageDialog(
-                    this,
-                    getString("error.searchAreaTooLarge"),
-                    getString("prompt.error"),
-                    JOptionPane.ERROR_MESSAGE);
-            return false;
+        MonumentSearchRunner.SearchAreaVerdict verdict =
+                MonumentSearchRunner.classifySearchArea(minX, maxX, minZ, maxZ);
+        if (verdict == MonumentSearchRunner.SearchAreaVerdict.SEARCH) {
+            return true;
         }
-        return true;
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                getString(verdict == MonumentSearchRunner.SearchAreaVerdict.CONFIRM_OUTSIDE_WORLD
+                        ? "error.searchAreaOutsideWorld" : "error.searchAreaTooLarge"),
+                getString("prompt.warning"),
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE);
+        return choice == JOptionPane.YES_OPTION;
     }
 
     // Cache file for the most recently used seed
@@ -1557,7 +1626,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 return;
             }
             
-            // 搜索区域保护：region 面积过大时拒绝搜索
+            // 搜索区域保护：面积过大或超出世界边界时先确认
             if (!validateSearchArea(minX, maxX, minZ, maxZ)) {
                 return;
             }
@@ -2052,22 +2121,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.weightx = 1.0;
         batchAreaPanel = new JPanel(new BorderLayout(4, 0));
-        batchAreaTypeComboBox = new JComboBox<>(new String[]{
-                getString("area.single"), getString("area.dual"), getString("area.gate")});
-        batchAreaTypeComboBox.addActionListener(e -> {
-            if (updatingAreaTypeCombo || batchSingleModeCheckBox == null) {
-                return;
-            }
-            // picking an area type also enables that mode (the others stay as they are)
-            int idx = batchAreaTypeComboBox.getSelectedIndex();
-            if (idx == 0) {
-                batchSingleModeCheckBox.setSelected(true);
-            } else if (idx == 1) {
-                batchDualModeCheckBox.setSelected(true);
-            } else if (idx == 2) {
-                batchGateModeCheckBox.setSelected(true);
-            }
-        });
+        // Pure filter-basis selector: it never touches the search-mode switches below.
+        batchAreaTypeComboBox = new JComboBox<>(); // filled from the mode switches
         batchAreaPanel.add(batchAreaTypeComboBox, BorderLayout.WEST);
         batchMinGroupAreaField = new JTextField(String.valueOf(DEFAULT_MIN_GROUP_AREA), 8);
         batchAreaPanel.add(batchMinGroupAreaField, BorderLayout.CENTER);
@@ -2092,8 +2147,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         for (JCheckBox box : new JCheckBox[]{batchSingleModeCheckBox, batchDualModeCheckBox,
                 batchGateModeCheckBox}) {
             box.setFont(getLoadedFont());
-            box.addActionListener(e -> syncAreaTypeWithMode(true,
-                    modesOf(batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox)));
+            box.addActionListener(e -> syncAreaTypeCombo(true));
         }
         batchSingleModeCheckBox.setSelected(true);
         batchModePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
@@ -2102,6 +2156,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchModePanel.add(batchGateModeCheckBox);
         batchModePanel.setVisible(false);
         inputPanel.add(batchModePanel, gbc);
+        syncAreaTypeCombo(true); // dropdown offers exactly the enabled areas
         gbc.gridwidth = 1;
 
         gbc.gridx = 0;
@@ -2488,7 +2543,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 JOptionPane.showMessageDialog(this, getString("error.minZGreaterThanMaxZ"), getString("prompt.error"), JOptionPane.ERROR_MESSAGE);
                 return;
             }
-            // 搜索区域保护：region 面积过大时拒绝搜索
+            // 搜索区域保护：面积过大或超出世界边界时先确认
             if (!validateSearchArea(minX, maxX, minZ, maxZ)) {
                 return;
             }
@@ -2947,6 +3002,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (searchVersionLabel != null) searchVersionLabel.setText(getString("label.mcVersion"));
         if (searchPairLevelLabel != null) searchPairLevelLabel.setText(getString("label.pairLevel"));
         if (pairLevelComboBox != null) fillPairLevelComboItems(pairLevelComboBox);
+        syncAreaTypeCombo(false);
         if (searchMinGroupAreaLabel != null) searchMinGroupAreaLabel.setText(getString("label.minGroupArea"));
         if (searchMinXLabel != null) searchMinXLabel.setText(getString("label.minX"));
         if (searchMaxXLabel != null) searchMaxXLabel.setText(getString("label.maxX"));
@@ -3025,6 +3081,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (batchVersionLabel != null) batchVersionLabel.setText(getString("label.mcVersion"));
         if (batchPairLevelLabel != null) batchPairLevelLabel.setText(getString("label.pairLevel"));
         if (batchPairLevelComboBox != null) fillPairLevelComboItems(batchPairLevelComboBox);
+        syncAreaTypeCombo(true);
         if (batchMinXLabel != null) batchMinXLabel.setText(getString("label.minX"));
         if (batchMaxXLabel != null) batchMaxXLabel.setText(getString("label.maxX"));
         if (batchMinZLabel != null) batchMinZLabel.setText(getString("label.minZ"));
