@@ -2,10 +2,12 @@
 //
 // Independent of the solver: every reported number is re-derived by brute force (per-block disk
 // tests, per-window sums), so a regression in the field/trapezoid machinery shows up as a
-// mismatch here. Build & run:
+// mismatch here. Build & run (cubiomes built as build/cubiomes/libcubiomes_static.a):
 //
-//   gcc -O2 tools/validate_afk.c monument_search_core.c -o validate_afk -lm
+//   C="gcc -O2 -I. -Icubiomes"; L="-Lbuild/cubiomes -lcubiomes_static -lm"
+//   $C tools/validate_afk.c monument_search_core.c monument_pattern.c -o validate_afk $L
 //   ./validate_afk            # exhaustive two-box sweep + 400 random groups + fixed shapes
+//   ./validate_afk 400 full   # also compares EVERY table placement with the solver (~15 min)
 //
 // Exit code 0 = all properties hold, 1 = at least one failure (details are printed).
 #include <stdio.h>
@@ -14,6 +16,7 @@
 #include <math.h>
 
 #include "../monument_search_core.h"
+#include "../monument_pattern_table.h"
 
 #define BOX 58
 #define DISK_R 128
@@ -47,15 +50,19 @@ static int brute_cover(const MonumentBlockPos *p, int n, const int *px, const in
         const int z0 = p[i].z + BOX_LO, z1 = p[i].z + BOX_HI;
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
-                int covered = 0;
-                for (int k = 0; k < npts && !covered; k++) {
+                // the engine's multi-point convention (see dual_cover_union_info): within
+                // 128 of SOME point and more than 24 from EVERY point
+                int inDisk = 0, nearAny = 0;
+                for (int k = 0; k < npts; k++) {
                     const long dx = (long) x - px[k];
                     const long dz = (long) z - pz[k];
                     const long d2 = dx * dx + dz * dz;
-                    // 24..128 spawn ring: within 128 of a point AND at least 24 from it
-                    if (d2 <= (long) DISK_R * DISK_R && d2 > (long) 24 * 24)
-                        covered = 1;
+                    if (d2 <= (long) DISK_R * DISK_R)
+                        inDisk = 1;
+                    if (d2 <= (long) 24 * 24)
+                        nearAny = 1;
                 }
+                int covered = inDisk && !nearAny;
                 if (!covered)
                     continue;
                 total++;
@@ -179,8 +186,11 @@ static void validate_group(const MonumentBlockPos *p, int n) {
         int px[2] = {x1, x2}, pz[2] = {z1, z2};
         int mnx, mnz, mxx, mxz;
         const int bf = brute_cover(p, n, px, pz, 2, &mnx, &mnz, &mxx, &mxz);
-        snprintf(detail, sizeof detail, "n=%d reported=%d brute=%d bbox=(%d,%d)-(%d,%d)",
-                 n, dual, bf, mnx, mnz, mxx, mxz);
+        snprintf(detail, sizeof detail,
+                 "n=%d reported=%d brute=%d bbox=(%d,%d)-(%d,%d) pts=(%d,%d)(%d,%d)(%d,%d)(%d,%d)",
+                 n, dual, bf, mnx, mnz, mxx, mxz,
+                 p[0].x, p[0].z, p[1].x, p[1].z, p[2].x, p[2].z,
+                 n > 3 ? p[3].x : 0, n > 3 ? p[3].z : 0);
         check(bf == dual, "dual points re-evaluate exactly", detail);
         check(mxx - mnx <= SPAN_LIMIT && mxz - mnz <= SPAN_LIMIT,
               "dual counted area fits the 256 span", detail);
@@ -190,6 +200,20 @@ static void validate_group(const MonumentBlockPos *p, int n) {
                                                      NULL, NULL, NULL);
         snprintf(detail, sizeof detail, "n=%d first=%d second=%d", n, dual, dual2);
         check(dual2 == dual, "dual solve is deterministic", detail);
+        // the value must not depend on the order the monuments are passed in: every
+        // bipartition start refines both roles of the pair
+        MonumentBlockPos reordered[4];
+        for (int i = 0; i < n; i++)
+            reordered[i] = p[n - 1 - i];
+        const int dualRev = monument_afk_coverage_dual(reordered, n, BOX, BOX, NULL, NULL, NULL,
+                                                        NULL, NULL, NULL, NULL);
+        for (int i = 0; i < n; i++)
+            reordered[i] = p[(i + 1) % n];
+        const int dualRot = monument_afk_coverage_dual(reordered, n, BOX, BOX, NULL, NULL, NULL,
+                                                        NULL, NULL, NULL, NULL);
+        snprintf(detail, sizeof detail, "n=%d dual=%d reversed=%d rotated=%d", n, dual, dualRev,
+                 dualRot);
+        check(dualRev == dual && dualRot == dual, "dual value independent of member order", detail);
     }
     if (n >= 2) {
         // reaches() must agree with the exact optimum around the boundary
@@ -248,7 +272,8 @@ static void validate_group(const MonumentBlockPos *p, int n) {
         check(ub <= total, "gate upper bound <= n*ax*az", detail);
     }
     {
-        // the winning window centre must sit inside the group's block extent
+        // the winning window centre may overhang the content by at most half a window
+        // (flush-candidate windows need not be clamped to the block extent)
         int mnx = p[0].x + BOX_LO, mxx = p[0].x + BOX_HI;
         int mnz = p[0].z + BOX_LO, mxz = p[0].z + BOX_HI;
         for (int i = 1; i < n; i++) {
@@ -259,8 +284,8 @@ static void validate_group(const MonumentBlockPos *p, int n) {
         }
         snprintf(detail, sizeof detail, "n=%d gate=(%d,%d) extent=(%d,%d)-(%d,%d)",
                  n, cx, cz, mnx, mnz, mxx, mxz);
-        check(cx >= mnx && cx <= mxx && cz >= mnz && cz <= mxz,
-              "gate centre inside the group extent", detail);
+        check(cx >= mnx - 128 && cx <= mxx + 128 && cz >= mnz - 128 && cz <= mxz + 128,
+              "gate centre within extent +- half window", detail);
     }
 }
 
@@ -329,9 +354,224 @@ static void fixed_shapes(void) {
     check(c == BOX * BOX, "far-apart boxes: ceiling = one box", detail);
 }
 
+// ---------------------------------------------------------------- context ceilings
+// The search computes the one-gate ceiling over the group PLUS its 3x3 region neighbourhood
+// (up to 9 boxes, several outside the linked group). Exercise the ceiling, the window box
+// count and their bound relationship on such context lists.
+static void validate_context(const MonumentBlockPos *p, int n) {
+    char detail[256];
+    const int total = n * BOX * BOX;
+
+    int cx = 0, cz = 0;
+    const int ceiling = monument_group_max_area(p, n, BOX, BOX, &cx, &cz);
+    int bcx = 0, bcz = 0;
+    const int brute = brute_ceiling(p, n, &bcx, &bcz);
+    snprintf(detail, sizeof detail,
+             "n=%d ceiling=%d brute=%d at(%d,%d) pts=(%d,%d)(%d,%d)(%d,%d)(%d,%d)(%d,%d)(%d,%d)(%d,%d)(%d,%d)(%d,%d)",
+             n, ceiling, brute, bcx, bcz,
+             p[0].x, p[0].z, p[1].x, p[1].z, p[2].x, p[2].z,
+             n > 3 ? p[3].x : 0, n > 3 ? p[3].z : 0,
+             n > 4 ? p[4].x : 0, n > 4 ? p[4].z : 0,
+             n > 5 ? p[5].x : 0, n > 5 ? p[5].z : 0,
+             n > 6 ? p[6].x : 0, n > 6 ? p[6].z : 0,
+             n > 7 ? p[7].x : 0, n > 7 ? p[7].z : 0,
+             n > 8 ? p[8].x : 0, n > 8 ? p[8].z : 0);
+    check(ceiling == brute, "context ceiling equals brute window max", detail);
+    check(ceiling <= total, "context ceiling <= n*ax*az", detail);
+
+    const int cnt = monument_window_box_count(p, n, BOX, BOX);
+    snprintf(detail, sizeof detail, "n=%d boxes=%d ceiling=%d", n, cnt, ceiling);
+    check((long long) cnt * BOX * BOX >= ceiling, "window box count bounds the ceiling", detail);
+    check(cnt >= 1 && cnt <= n, "window box count in range", detail);
+    {
+        // exactness: sweep every window position and recount touched boxes
+        int mnx = p[0].x + BOX_LO, mxx = p[0].x + BOX_HI;
+        int mnz = p[0].z + BOX_LO, mxz = p[0].z + BOX_HI;
+        for (int i = 1; i < n; i++) {
+            if (p[i].x + BOX_LO < mnx) mnx = p[i].x + BOX_LO;
+            if (p[i].x + BOX_HI > mxx) mxx = p[i].x + BOX_HI;
+            if (p[i].z + BOX_LO < mnz) mnz = p[i].z + BOX_LO;
+            if (p[i].z + BOX_HI > mxz) mxz = p[i].z + BOX_HI;
+        }
+        int bc = 0;
+        for (int t = mnx - WIN; t <= mxx + 1; t++)
+            for (int u = mnz - WIN; u <= mxz + 1; u++) {
+                int c = 0;
+                for (int i = 0; i < n; i++) {
+                    const int ox = (p[i].x + BOX_HI + 1 < t + WIN ? p[i].x + BOX_HI + 1 : t + WIN) -
+                                   (p[i].x + BOX_LO > t ? p[i].x + BOX_LO : t);
+                    if (ox <= 0) continue;
+                    const int oz = (p[i].z + BOX_HI + 1 < u + WIN ? p[i].z + BOX_HI + 1 : u + WIN) -
+                                   (p[i].z + BOX_LO > u ? p[i].z + BOX_LO : u);
+                    if (oz > 0) c++;
+                }
+                if (c > bc) bc = c;
+            }
+        snprintf(detail, sizeof detail, "n=%d boxes=%d brute=%d", n, cnt, bc);
+        check(cnt == bc, "window box count equals brute max", detail);
+    }
+}
+
+// ---------------------------------------------------------------- placement table
+// The search answers linked pairs and triples from a precomputed table (monument_pattern.c)
+// instead of running the solver. Two checks:
+//  - table_structure: the WHOLE table without the solver. Every placement, under all 8
+//    symmetries, both member orders and far from the origin, must hit, return its stored
+//    areas, and hand back points that brute force re-evaluates to exactly those areas.
+//  - table_vs_solver: against the solver itself, on sampled presentations (every triple
+//    with argv[2] == "full"). The single area must be identical (an exact search). The
+//    dual solve is only a local search, so the table keeps the best of the 8 orientations
+//    and must never fall below what the solver finds on any single presentation; a census
+//    reports how often, and by how much, the solver alone falls short of the table.
+
+static const int PAT_T[8][2][2] = {
+    {{1, 0}, {0, 1}}, {{-1, 0}, {0, 1}}, {{1, 0}, {0, -1}}, {{-1, 0}, {0, -1}},
+    {{0, 1}, {1, 0}}, {{0, -1}, {1, 0}}, {{0, 1}, {-1, 0}}, {{0, -1}, {-1, 0}},
+};
+
+/* Table placement `key` turned by PAT_T[t], members reversed when `swapped`, moved far from
+   the origin. */
+static void tablePlacement(MonumentBlockPos *p, int k, const int16_t *key, int t, int swapped) {
+    for (int j = 0; j < k; j++) {
+        const int16_t *m = key + 2 * (swapped ? k - 1 - j : j);
+        p[j].x = PAT_T[t][0][0] * m[0] + PAT_T[t][0][1] * m[1] + 1234567;
+        p[j].z = PAT_T[t][1][0] * m[0] + PAT_T[t][1][1] * m[1] - 7654321;
+    }
+}
+
+static void table_structure(void) {
+    char detail[256];
+    for (int i = 0; i < PAT_PAIR_N; i++)
+        for (int t = 0; t < 8; t++)
+            for (int swapped = 0; swapped < 2; swapped++) {
+                MonumentBlockPos p[2];
+                tablePlacement(p, 2, pat_pair_keys[i], t, swapped);
+                int x = 0, z = 0;
+                const int a = monument_pattern_single(2, p, &x, &z);
+                snprintf(detail, sizeof detail, "pair %d t=%d swapped=%d: hit %d, table %d",
+                         i, t, swapped, a, (int) pat_pair_area[i]);
+                check(a == pat_pair_area[i], "table: pair hits with its single area", detail);
+                const int da = monument_pattern_dual_area(2, p);
+                snprintf(detail, sizeof detail, "pair %d t=%d swapped=%d: hit %d, table %d",
+                         i, t, swapped, da, (int) pat_pair_dual_area[i]);
+                check(da == pat_pair_dual_area[i], "table: pair hits with its dual area", detail);
+                if (a < 0)
+                    continue;
+                int px[1] = {x}, pz[1] = {z};
+                const int bf = brute_cover(p, 2, px, pz, 1, NULL, NULL, NULL, NULL);
+                snprintf(detail, sizeof detail, "pair %d t=%d swapped=%d: point covers %d, area %d",
+                         i, t, swapped, bf, a);
+                check(bf == a, "table: pair point re-evaluates to the area", detail);
+            }
+    for (int i = 0; i < PAT_TRIPLE_N; i++)
+        for (int t = 0; t < 8; t++)
+            for (int swapped = 0; swapped < 2; swapped++) {
+                MonumentBlockPos p[3];
+                tablePlacement(p, 3, pat_triple_keys[i], t, swapped);
+                int x = 0, z = 0;
+                const int a = monument_pattern_single(3, p, &x, &z);
+                snprintf(detail, sizeof detail, "triple %d t=%d swapped=%d: hit %d, table %d",
+                         i, t, swapped, a, (int) pat_triple_area[i]);
+                check(a == pat_triple_area[i], "table: triple hits with its single area", detail);
+                int x1 = 0, z1 = 0, x2 = 0, z2 = 0, sx = 0, sz = 0;
+                const int d = monument_pattern_dual(3, p, &x1, &z1, &x2, &z2, &sx, &sz);
+                snprintf(detail, sizeof detail, "triple %d t=%d swapped=%d: hit %d, table %d",
+                         i, t, swapped, d, (int) pat_triple_dual_area[i]);
+                check(d == pat_triple_dual_area[i], "table: triple hits with its dual area", detail);
+                check(monument_pattern_dual_area(3, p) == pat_triple_dual_area[i],
+                      "table: triple dual area lookup agrees", detail);
+                if (a < 0 || d < 0)
+                    continue;
+                int px[3] = {x, sx, x1}, pz[3] = {z, sz, z1};
+                const int bf1 = brute_cover(p, 3, px, pz, 1, NULL, NULL, NULL, NULL);
+                const int bf1b = brute_cover(p, 3, px + 1, pz + 1, 1, NULL, NULL, NULL, NULL);
+                snprintf(detail, sizeof detail, "triple %d t=%d swapped=%d: points cover %d/%d, area %d",
+                         i, t, swapped, bf1, bf1b, a);
+                check(bf1 == a && bf1b == a, "table: triple single points re-evaluate", detail);
+                int px2[2] = {x1, x2}, pz2[2] = {z1, z2};
+                int mnx = 0, mnz = 0, mxx = 0, mxz = 0;
+                const int bf2 = brute_cover(p, 3, px2, pz2, 2, &mnx, &mnz, &mxx, &mxz);
+                snprintf(detail, sizeof detail,
+                         "triple %d t=%d swapped=%d: dual points cover %d, area %d, span %dx%d",
+                         i, t, swapped, bf2, d, mxx - mnx, mxz - mnz);
+                check(bf2 == d, "table: triple dual points re-evaluate to the area", detail);
+                check(mxx - mnx <= SPAN_LIMIT && mxz - mnz <= SPAN_LIMIT,
+                      "table: triple dual points fit the 256 span", detail);
+            }
+    /* what is not a linked pair/triple on the region grid must miss, never guess */
+    {
+        MonumentBlockPos apart[2] = {{0, 0}, {352, 0}};       /* linked cells only reach 336 */
+        MonumentBlockPos offGrid[2] = {{0, 0}, {96, 8}};      /* not on a 16-block spot */
+        MonumentBlockPos lone[1] = {{0, 0}};
+        const int misses = monument_pattern_single(2, apart, NULL, NULL) +
+                           monument_pattern_dual_area(2, offGrid) +
+                           monument_pattern_single(1, lone, NULL, NULL) +
+                           monument_pattern_dual(2, offGrid, NULL, NULL, NULL, NULL, NULL, NULL);
+        snprintf(detail, sizeof detail, "sum of four miss results: %d", misses);
+        check(misses == -4, "table: non-placements miss", detail);
+    }
+}
+
+static void table_vs_solver(int triples) {
+    char detail[512];
+    long shortCount = 0, shortBy = 0, shortMax = 0, presentations = 0;
+    /* every pair, in its canonical orientation */
+    for (int i = 0; i < PAT_PAIR_N; i++) {
+        MonumentBlockPos p[2];
+        tablePlacement(p, 2, pat_pair_keys[i], 0, 0);
+        const int ts = monument_pattern_single(2, p, NULL, NULL);
+        const int ss = monument_afk_coverage(p, 2, BOX, BOX, NULL, NULL);
+        snprintf(detail, sizeof detail, "pair %d: table %d, solver %d", i, ts, ss);
+        check(ts == ss, "table: pair single area equals the solver's", detail);
+        const int td = monument_pattern_dual_area(2, p);
+        const int sdu = monument_afk_coverage_dual(p, 2, BOX, BOX, NULL, NULL, NULL, NULL,
+                                                   NULL, NULL, NULL);
+        snprintf(detail, sizeof detail, "pair %d: table %d, solver %d", i, td, sdu);
+        check(td >= sdu, "table: pair dual area not below the solver's", detail);
+        presentations++;
+        if (td > sdu) {
+            shortCount++;
+            shortBy += td - sdu;
+            if (td - sdu > shortMax)
+                shortMax = td - sdu;
+        }
+    }
+    /* triples: evenly spread over the table when fewer than all are checked, each in a
+       random symmetry and member order */
+    const int stride = triples >= PAT_TRIPLE_N ? 1 : PAT_TRIPLE_N / triples;
+    for (int i = 0, done = 0; i < PAT_TRIPLE_N && done < triples; i += stride, done++) {
+        MonumentBlockPos p[3];
+        const int t = rnd(0, 7), swapped = rnd(0, 1);
+        tablePlacement(p, 3, pat_triple_keys[i], t, swapped);
+        const int ts = monument_pattern_single(3, p, NULL, NULL);
+        const int ss = monument_afk_coverage(p, 3, BOX, BOX, NULL, NULL);
+        snprintf(detail, sizeof detail, "triple %d t=%d swapped=%d: table %d, solver %d",
+                 i, t, swapped, ts, ss);
+        check(ts == ss, "table: triple single area equals the solver's", detail);
+        const int td = monument_pattern_dual_area(3, p);
+        const int sdu = monument_afk_coverage_dual(p, 3, BOX, BOX, NULL, NULL, NULL, NULL,
+                                                   NULL, NULL, NULL);
+        snprintf(detail, sizeof detail, "triple %d t=%d swapped=%d: table %d, solver %d",
+                 i, t, swapped, td, sdu);
+        check(td >= sdu, "table: triple dual area not below the solver's", detail);
+        presentations++;
+        if (td > sdu) {
+            shortCount++;
+            shortBy += td - sdu;
+            if (td - sdu > shortMax)
+                shortMax = td - sdu;
+        }
+    }
+    printf("solver census: on %ld of %ld presentations the solver alone falls short of the "
+           "table, by %ld blocks on average and %ld at most\n",
+           shortCount, presentations, shortCount ? shortBy / shortCount : 0, shortMax);
+}
+
 int main(int argc, char **argv) {
     const int groups = argc > 1 ? atoi(argv[1]) : 400;
+    const int full = argc > 2 && strcmp(argv[2], "full") == 0;
 
+    monument_pattern_tables_init();
     fixed_shapes();
     exhaustive_two_box();
     for (int i = 0; i < groups; i++) {
@@ -340,6 +580,24 @@ int main(int argc, char **argv) {
         make_group(p, &n);
         validate_group(p, n);
     }
+    for (int i = 0; i < groups; i++) {
+        // context lists: up to 9 boxes packed into a ~700-block cluster. Dense multi-monument
+        // layouts exercise the same flush-candidate/centring paths as real 3x3-region context
+        // lists, while keeping the exhaustive brute sweep cheap.
+        MonumentBlockPos p[9];
+        const int bx = rnd(-200000, 200000);
+        const int bz = rnd(-200000, 200000);
+        int n = rnd(1, 9);
+        for (int j = 0; j < n; j++) {
+            p[j].x = bx + 16 * (rnd(0, 44) / 1);
+            p[j].z = bz + 16 * (rnd(0, 44) / 1);
+            if (rnd(0, 5) == 0)
+                p[j] = p[0]; // occasionally coincident
+        }
+        validate_context(p, n);
+    }
+    table_structure();
+    table_vs_solver(full ? PAT_TRIPLE_N : 2 * groups);
 
     printf("\n%ld checks, %ld failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
