@@ -1013,8 +1013,9 @@ static int dual_refine(DualSolve *s, int *inOutXa, int *inOutZa, int *inOutXb, i
 // resolve to the same two single-point optima, and refining the identical start twice is pure
 // waste (the refine is deterministic). The pair is compared ORDERED on purpose: the refine is
 // Gauss-Seidel ("optimize b | a" first), so (a,b) and (b,a) are different trajectories and both
-// must run.
-#define DUAL_MAX_STARTS 10
+// must run. Capacity: the single-optimum start plus both roles of every bipartition of four
+// monuments (1 + 7 * 2).
+#define DUAL_MAX_STARTS 16
 
 static int dual_start_seen(int (*tried)[4], int *nTried, int xa, int za, int xb, int zb)
 {
@@ -1216,16 +1217,24 @@ static int dual_solve(
             }
         }
 
-        if (dual_start_seen(tried, &nTried, xa, za, xb, zb))
-            continue; // identical start already refined to its fixed point
-
-        int v = dual_refine(&s, &xa, &za, &xb, &zb);
-        if (v > best) {
-            best = v;
-            bx1 = xa;
-            bz1 = za;
-            bx2 = xb;
-            bz2 = zb;
+        // The alternating refine is not symmetric in its two points, so which side begins as
+        // dummy 1 matters, and the mask comparison above fixes the roles by member INDEX:
+        // refining one role only would make the result depend on the order the monuments are
+        // passed in. Both roles are refined from the same pair of single optima.
+        const int sx1 = xa, sz1 = za, sx2 = xb, sz2 = zb;
+        for (int swap = 0; swap < 2 && !dual_done(&s, best); swap++) {
+            int ux = swap ? sx2 : sx1, uz = swap ? sz2 : sz1;
+            int vx = swap ? sx1 : sx2, vz = swap ? sz1 : sz2;
+            if (dual_start_seen(tried, &nTried, ux, uz, vx, vz))
+                continue; // identical start already refined to its fixed point
+            const int v = dual_refine(&s, &ux, &uz, &vx, &vz);
+            if (v > best) {
+                best = v;
+                bx1 = ux;
+                bz1 = uz;
+                bx2 = vx;
+                bz2 = vz;
+            }
         }
     }
 
@@ -1315,7 +1324,7 @@ int monument_group_max_area(
     int *outX,
     int *outZ)
 {
-    if (!p || n < 1 || n > 4 || ax <= 0 || az <= 0)
+    if (!p || n < 1 || n > 16 || ax <= 0 || az <= 0)
         return 0;
 
     int minX = INT_MAX, minZ = INT_MAX, maxX = INT_MIN, maxZ = INT_MIN;
@@ -1334,7 +1343,7 @@ int monument_group_max_area(
     const int total = n * ax * az;
     const int win = DUAL_SPAN_LIMIT + 1; // 257 columns: max-min <= 256
 
-    // the whole group already fits one footprint: centre a 257x257 window on its bbox
+    // the whole content already fits one footprint: centre a 257x257 window on its bbox
     if (w <= win && h <= win) {
         const int winMinX = minX - (win - w) / 2;
         const int winMinZ = minZ - (win - h) / 2;
@@ -1342,62 +1351,126 @@ int monument_group_max_area(
         return total;
     }
 
-    int *grid = (int *) calloc((size_t) w * (size_t) h, sizeof(int));
-    if (!grid)
-        return 0; // unknown (callers treat 0 as "no information")
-
+    // Exact closed-form evaluation over breakpoint windows. Per axis the window count only
+    // changes when the window edge crosses a box edge, i.e. at t = lx_i (left edge flush
+    // with a box's left edge) or t = rx_i (a box leaves as the window's left edge passes its
+    // right edge), plus t = lx_i - win (a box enters on the right). Every maximal constant
+    // interval starts at such a breakpoint, so evaluating the (2n+1)-squared candidate
+    // windows - breakpoints plus the content-centring placement for the fitting axis -
+    // attains the maximum without building any grid. Each candidate is scored in closed
+    // form: sum of per-box rectangle overlaps with the window.
+    int tcand[4 * 16 + 2];
+    int ucand[4 * 16 + 2];
+    int ntc = 0, nuc = 0;
     for (int i = 0; i < n; i++) {
-        const int bx = p[i].x + AFK_BOX_LO(ax) - minX;
-        const int bz = p[i].z + AFK_BOX_LO(az) - minZ;
-        for (int dz = 0; dz < az; dz++) {
-            int *row = grid + (size_t) (bz + dz) * (size_t) w;
-            for (int dx = 0; dx < ax; dx++)
-                row[bx + dx]++;
+        const int lx = p[i].x + AFK_BOX_LO(ax);
+        const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+        const int lz = p[i].z + AFK_BOX_LO(az);
+        const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+        // per-box width breakpoints: the overlap width of box i changes slope exactly here,
+        // and the piecewise-linear count attains its max at such a breakpoint
+        tcand[ntc++] = lx;
+        tcand[ntc++] = rx;
+        tcand[ntc++] = lx - win; // window's right edge first touching the box's left column
+        tcand[ntc++] = rx - win; // window's left edge first passing the box's right column
+        ucand[nuc++] = lz;
+        ucand[nuc++] = rz;
+        ucand[nuc++] = lz - win;
+        ucand[nuc++] = rz - win;
+    }
+    // content-centring placement: dominant when the axis fits inside the window, harmless otherwise
+    tcand[ntc++] = minX - (win - w) / 2;
+    ucand[nuc++] = minZ - (win - h) / 2;
+
+    long long best = -1;
+    int bestT = 0, bestU = 0;
+    for (int a = 0; a < ntc; a++) {
+        const int t0 = tcand[a];
+        const int t1 = t0 + win; // exclusive
+        for (int b = 0; b < nuc; b++) {
+            const int u0 = ucand[b];
+            const int u1 = u0 + win;
+            long long sum = 0;
+            for (int i = 0; i < n; i++) {
+                const int lx = p[i].x + AFK_BOX_LO(ax);
+                const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+                int ox = (rx < t1 ? rx : t1) - (lx > t0 ? lx : t0);
+                if (ox <= 0)
+                    continue;
+                const int lz = p[i].z + AFK_BOX_LO(az);
+                const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+                int oz = (rz < u1 ? rz : u1) - (lz > u0 ? lz : u0);
+                if (oz <= 0)
+                    continue;
+                sum += (long long) ox * oz;
+            }
+            if (sum > best) {
+                best = sum;
+                bestT = t0;
+                bestU = u0;
+            }
         }
     }
 
-    // 2D prefix sums in place (rows first, then columns)
-    for (int z = 0; z < h; z++) {
-        int *row = grid + (size_t) z * (size_t) w;
-        for (int x = 1; x < w; x++)
-            row[x] += row[x - 1];
-    }
-    for (int z = 1; z < h; z++) {
-        int *row = grid + (size_t) z * (size_t) w;
-        const int *prev = grid + (size_t) (z - 1) * (size_t) w;
-        for (int x = 0; x < w; x++)
-            row[x] += prev[x];
+    group_window_center(bestT, bestU, win, win, outX, outZ);
+    return (int) best;
+}
+
+// Largest number of monument boxes any one 257x257 footprint window can touch (box-window
+// intersection per axis, evaluated over the same breakpoint candidates as the ceiling).
+// Sound cheap bound for the gate ceiling: ceiling <= count * ax * az.
+int monument_window_box_count(const MonumentBlockPos *p, int n, int ax, int az)
+{
+    if (!p || n < 1 || n > 16 || ax <= 0 || az <= 0)
+        return 0;
+
+    const int win = DUAL_SPAN_LIMIT + 1;
+    int tcand[5 * 16 + 2];
+    int ucand[5 * 16 + 2];
+    int ntc = 0, nuc = 0;
+    for (int i = 0; i < n; i++) {
+        const int lx = p[i].x + AFK_BOX_LO(ax);
+        const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+        const int lz = p[i].z + AFK_BOX_LO(az);
+        const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+        // width breakpoints (slope changes) plus entry-jump points: the touched count is
+        // piecewise CONSTANT and a box's indicator switches on at lx - win + 1, one past the
+        // width kink. The maximal-count interval's left endpoint is the latest-entering box's
+        // lx - win + 1, so that point must be a candidate itself.
+        tcand[ntc++] = lx;
+        tcand[ntc++] = rx;
+        tcand[ntc++] = lx - win; // window's right edge first touching the box's left column
+        tcand[ntc++] = rx - win; // window's left edge first passing the box's right column
+        tcand[ntc++] = lx - win + 1;
+        ucand[nuc++] = lz;
+        ucand[nuc++] = rz;
+        ucand[nuc++] = lz - win;
+        ucand[nuc++] = rz - win;
+        ucand[nuc++] = lz - win + 1;
     }
 
-    const int wWin = w < win ? w : win;
-    const int hWin = h < win ? h : win;
     int best = 0;
-    int bestX0 = 0, bestZ0 = 0;
-    for (int z0 = 0; z0 + hWin <= h; z0++) {
-        const int *row1 = grid + (size_t) (z0 + hWin - 1) * (size_t) w;
-        const int *row0 = z0 > 0 ? grid + (size_t) (z0 - 1) * (size_t) w : NULL;
-        for (int x0 = 0; x0 + wWin <= w; x0++) {
-            const int x1 = x0 + wWin - 1;
-            int s = row1[x1];
-            if (x0 > 0)
-                s -= row1[x0 - 1];
-            if (row0) {
-                s -= row0[x1];
-                if (x0 > 0)
-                    s += row0[x0 - 1];
+    for (int a = 0; a < ntc; a++) {
+        const int t0 = tcand[a];
+        const int t1 = t0 + win;
+        for (int b = 0; b < nuc; b++) {
+            const int u0 = ucand[b];
+            const int u1 = u0 + win;
+            int cnt = 0;
+            for (int i = 0; i < n; i++) {
+                const int lx = p[i].x + AFK_BOX_LO(ax);
+                const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+                if ((rx < t1 ? rx : t1) - (lx > t0 ? lx : t0) <= 0)
+                    continue;
+                const int lz = p[i].z + AFK_BOX_LO(az);
+                const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+                if ((rz < u1 ? rz : u1) - (lz > u0 ? lz : u0) > 0)
+                    cnt++;
             }
-            if (s > best) {
-                best = s;
-                bestX0 = x0;
-                bestZ0 = z0;
-            }
+            if (cnt > best)
+                best = cnt;
         }
     }
-
-    free(grid);
-
-    // centre of the winning 257x257 footprint
-    group_window_center(minX + bestX0, minZ + bestZ0, wWin, hWin, outX, outZ);
     return best;
 }
 
