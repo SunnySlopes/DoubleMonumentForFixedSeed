@@ -4,10 +4,16 @@
 #include "../monument_search.h"
 #include "../monument_search_core.h"
 
+#include <atomic>
 #include <vector>
 
 static Progress g_progress{};
 static ThreadSafeResults<PairHit> g_results{};
+
+// Row count last handed to Java. While a search runs the queue only grows (it is capped) and every
+// poll would otherwise re-copy and re-transfer the whole queue; an unchanged count means the payload
+// would be identical, so the copy and the JNI array build are skipped. Reset when a search starts.
+static std::atomic<size_t> g_deliveredCount{0};
 
 // Result queue cap: geometry-only searches on huge ranges would otherwise grow unbounded; chunks are centre-sorted, so the kept candidates are the central ones.
 static constexpr size_t kMaxQueuedResults = 20000;
@@ -71,6 +77,7 @@ JNIEXPORT jintArray JNICALL Java_project_MonumentFinderBridge_monumentSearch
     cfg.filterMode = (filterMode >= 0 && filterMode <= 2) ? filterMode : 0;
 
     g_results.clear();
+    g_deliveredCount.store(0);
     g_results.setLimit(kMaxQueuedResults);
     g_progress.current = 0;
     g_progress.total = 0;
@@ -110,9 +117,12 @@ JNIEXPORT jlongArray JNICALL Java_project_MonumentFinderBridge_getSearchProgress
 
 JNIEXPORT jintArray JNICALL Java_project_MonumentFinderBridge_getNowResult(JNIEnv *env, jclass)
 {
-    if (g_results.empty())
+    // Cheap size check first: peekAll() copies the whole priority queue every call.
+    const size_t queued = g_results.size();
+    if (queued == 0 || queued == g_deliveredCount.load())
         return nullptr;
     auto hits = g_results.peekAll();
+    g_deliveredCount.store(hits.size());
     return makeIntArray(env, pairsToFlatInts(hits));
 }
 
