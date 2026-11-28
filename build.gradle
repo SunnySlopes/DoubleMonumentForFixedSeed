@@ -48,32 +48,63 @@ tasks.register('buildAllJars') {
     dependsOn 'MultiMonumentFinderJar'
 }
 
+def readLocalProperties() {
+    def props = new Properties()
+    def f = rootProject.file('local.properties')
+    if (f.exists()) {
+        f.withInputStream { props.load(it) }
+    }
+    return props
+}
+
+def findOnPath(String exe) {
+    def path = System.getenv('PATH')
+    if (!path) {
+        return null
+    }
+    return path.split(File.pathSeparator).find { dir ->
+        dir && new File(dir, exe).exists()
+    }
+}
+
+// Toolchain locations live in local.properties (not committed); env vars and PATH are the fallback.
 def msys2Path() {
-    def candidates = [
-            'C:\\msys64\\ucrt64\\bin',
-            'C:\\msys64\\mingw64\\bin',
-            "${System.getenv('TEMP')}\\msys2-root\\msys64\\ucrt64\\bin"
-    ]
-    return candidates.find { new File(it, 'gcc.exe').exists() } ?: ''
+    def configured = readLocalProperties().getProperty('msys2.bin')?.trim()
+    if (configured) {
+        def dir = new File(configured.replace('\\', '/'))
+        if (!new File(dir, 'gcc.exe').exists()) {
+            throw new GradleException(
+                    "local.properties: msys2.bin points at '${configured}' but gcc.exe is not there.")
+        }
+        return dir.absolutePath.replace('\\', '/')
+    }
+    def onPath = findOnPath('gcc.exe')
+    if (onPath) {
+        return new File(onPath).absolutePath.replace('\\', '/')
+    }
+    throw new GradleException('No MSYS2 toolchain found: set msys2.bin in local.properties ' +
+            '(e.g. msys2.bin=C:/msys64/ucrt64/bin) or put gcc on PATH.')
 }
 
 def resolveJavaHome() {
-    def javaHome = System.getenv('JAVA_HOME')
-    if (javaHome) {
-        return new File(javaHome).absolutePath.replace('\\', '/')
-    }
-    def candidates = [
-            'C:/Program Files/Java/jdk-17',
-            'C:/Program Files/Eclipse Adoptium/jdk-17',
-            'C:/Program Files/Microsoft/jdk-17'
-    ]
-    for (def path : candidates) {
-        if (new File(path, 'bin/javac.exe').exists()) {
-            return path
+    def configured = readLocalProperties().getProperty('java.home')?.trim()
+    if (configured) {
+        def dir = new File(configured.replace('\\', '/'))
+        if (!new File(dir, 'bin/javac.exe').exists()) {
+            throw new GradleException(
+                    "local.properties: java.home points at '${configured}' but bin/javac.exe is not there.")
         }
+        return dir.absolutePath.replace('\\', '/')
     }
-    throw new GradleException(
-            'JAVA_HOME not set and no JDK 17 found. Set JAVA_HOME to your JDK directory.')
+    def envHome = System.getenv('JAVA_HOME')
+    if (envHome) {
+        return new File(envHome).absolutePath.replace('\\', '/')
+    }
+    def onPath = findOnPath('javac.exe')
+    if (onPath) {
+        return new File(onPath).parentFile.parentFile.absolutePath.replace('\\', '/')
+    }
+    throw new GradleException('No JDK found: set java.home in local.properties or JAVA_HOME.')
 }
 
 def nativeBuildPath() {
@@ -107,11 +138,6 @@ tasks.register('checkNativeToolchain') {
     description = 'Checks MSYS2 gcc/g++/ninja/cmake and JDK javac before native build'
     doLast {
         def msys = msys2Path()
-        if (!msys) {
-            throw new GradleException(
-                    'MSYS2 MinGW not found (need C:\\msys64\\ucrt64\\bin\\gcc.exe or mingw64\\bin\\gcc.exe). ' +
-                            'Install MSYS2 and run: pacman -S mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja')
-        }
         ['gcc', 'g++', 'ninja', 'cmake'].each { exe ->
             if (!new File(msys, "${exe}.exe").exists()) {
                 throw new GradleException("Missing ${msys}\\${exe}.exe — install via pacman.")
