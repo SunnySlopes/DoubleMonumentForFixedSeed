@@ -55,6 +55,17 @@ final class ResultTableModel extends AbstractTableModel {
         return false;
     }
 
+    /** Writes one cell back into the record (used by the per-row biome check). */
+    @Override
+    public void setValueAt(Object value, int rowIndex, int columnIndex) {
+        int[] cols = ResultTable.panelColumns(batch);
+        if (rowIndex < 0 || rowIndex >= rows.size() || columnIndex < 0 || columnIndex >= cols.length) {
+            return;
+        }
+        rows.get(rowIndex)[cols[columnIndex]] = value == null ? "" : value.toString();
+        fireTableCellUpdated(rowIndex, columnIndex);
+    }
+
     void addRow(String[] cells) {
         rows.add(cells);
         fireTableRowsInserted(rows.size() - 1, rows.size() - 1);

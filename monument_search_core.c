@@ -4,6 +4,7 @@
 #include "cubiomes/biomenoise.h"
 #include "cubiomes/finders.h"
 #include "cubiomes/generator.h"
+#include "cubiomes/util.h"
 
 #include <limits.h>
 #include <math.h>
@@ -228,6 +229,69 @@ int monument_classify_ocean_type(
     MonumentGenerator g;
     monument_init_generator(&g, mc, seed);
     return monument_classify_ocean_type_g(&g, mc, centerX, centerZ);
+}
+// Distinct surface biomes of a square block box, as a comma separated list of cubiomes names.
+// Sampled at the 1:4 biome resolution the ocean classification uses; used by "list all biomes".
+int monument_list_biomes(
+    int mc,
+    uint64_t seed,
+    int centerX,
+    int centerZ,
+    int size,
+    int step,
+    char *out,
+    int cap)
+{
+    if (!out || cap <= 1 || size <= 0 || step <= 0)
+        return -1;
+
+    MonumentGenerator g;
+    monument_init_generator(&g, mc, seed);
+
+    unsigned char seen[256];
+    memset(seen, 0, sizeof seen);
+    int ids[256];
+    int n = 0;
+    const int half = size / 2;
+    for (int dx = -half; dx <= half; dx += step) {
+        for (int dz = -half; dz <= half; dz += step) {
+            // scale 4 = 1:4, i.e. the coordinate is in blocks >> 2, y=63 is the water surface
+            int id = getBiomeAt(&g.gen, 4, (centerX + dx) >> 2, 63, (centerZ + dz) >> 2);
+            if (id < 0 || id > 255 || seen[id])
+                continue;
+            seen[id] = 1;
+            ids[n++] = id;
+        }
+    }
+
+    for (int i = 1; i < n; i++) { // insertion sort: ascending id keeps the text stable
+        int v = ids[i];
+        int j = i - 1;
+        while (j >= 0 && ids[j] > v) {
+            ids[j + 1] = ids[j];
+            j--;
+        }
+        ids[j + 1] = v;
+    }
+
+    int used = 0;
+    for (int i = 0; i < n; i++) {
+        const char *name = biome2str(mc, ids[i]);
+        if (!name || !*name)
+            continue;
+        const int len = (int) strlen(name);
+        const int need = (used ? 2 : 0) + len;
+        if (used + need >= cap)
+            break;
+        if (used) {
+            out[used++] = ',';
+            out[used++] = ' ';
+        }
+        memcpy(out + used, name, (size_t) len);
+        used += len;
+    }
+    out[used] = '\0';
+    return used;
 }
 
 // ==================== AFK coverage (multi-monument groups) ====================

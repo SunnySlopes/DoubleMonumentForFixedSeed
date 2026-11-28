@@ -121,6 +121,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JButton searchResetButton;
     private JLabel searchAfkHintLabel;
     private JButton searchExportButton;
+    private JButton searchCheckAllButton;
+    private JButton searchListBiomesButton;
     private JButton searchCsvButton;
     private JButton searchSortButton;
     private JProgressBar searchProgressBar;
@@ -169,6 +171,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JButton batchResetButton;
     private JLabel batchAfkHintLabel;
     private JButton batchExportFullButton;
+    private JButton batchCheckAllButton;
+    private JButton batchListBiomesButton;
     private JButton batchExportSeedsButton;
     private JButton batchCsvButton;
     private JButton batchSortButton;
@@ -1018,7 +1022,13 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchColumnsButton.addActionListener(e -> showColumnPicker(searchResultTable, false));
         searchSortButton = new JButton(getString("button.sort"));
         searchSortButton.addActionListener(e -> sortSearchResults());
+        searchCheckAllButton = new JButton(getString("button.checkAllBiomes"));
+        searchCheckAllButton.addActionListener(e -> checkAllBiomes(false));
+        searchListBiomesButton = new JButton(getString("button.listBiomes"));
+        searchListBiomesButton.addActionListener(e -> listBiomesForRows(false));
         exportSortPanel.add(searchExportButton);
+        exportSortPanel.add(searchCheckAllButton);
+        exportSortPanel.add(searchListBiomesButton);
         exportSortPanel.add(searchCsvButton);
         exportSortPanel.add(searchColumnsButton);
         exportSortPanel.add(searchSortButton);
@@ -1376,7 +1386,67 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     /** Builds a read-only results table: real column header (stays visible while scrolling). */
     private JTable createResultTable(ResultTableModel model, boolean batch) {
-        return ResultTable.createTable(model, batch, getLoadedFont());
+        JTable table = ResultTable.createTable(model, batch, getLoadedFont());
+        // a search without the biome check leaves the ocean cell blank: offer a per-row check
+        ResultTable.installOceanCheck(table, batch, getString("table.check"), this::checkOceanForRow);
+        return table;
+    }
+
+    /** Biome type of one row, computed on demand when the search skipped the biome check. */
+    private String checkOceanForRow(boolean batch, int row) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        if (row < 0 || row >= model.rows().size()) {
+            return null;
+        }
+        return OceanCheck.label(model.rows().get(row), formatContextMc);
+    }
+
+    /** Fills every still blank ocean cell of one result tab (one native call per row). */
+    private void checkAllBiomes(boolean batch) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        JButton button = batch ? batchCheckAllButton : searchCheckAllButton;
+        int[] rows = ResultTable.blankOceanRows(model, batch);
+        if (rows.length == 0 || button == null) {
+            return;
+        }
+        int column = ResultTable.modelColumn(ResultTable.OCEAN, batch);
+        String idleText = button.getText();
+        button.setEnabled(false);
+        button.setText(getString("button.checking"));
+        SwingWorker<List<Object[]>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<Object[]> doInBackground() {
+                List<Object[]> filled = new ArrayList<>();
+                for (int row : rows) {
+                    String[] record = model.rows().get(row);
+                    String label = OceanCheck.label(record, formatContextMc);
+                    if (label != null && !label.isBlank()) {
+                        filled.add(new Object[]{record, label});
+                    }
+                }
+                return filled;
+            }
+
+            @Override
+            protected void done() {
+                button.setText(idleText);
+                button.setEnabled(true);
+                try {
+                    List<Object[]> filled = get();
+                    // apply by identity: the rows may have been re-sorted while the worker ran
+                    for (Object[] item : filled) {
+                        String[] record = (String[]) item[0];
+                        int index = model.rows().indexOf(record);
+                        if (index >= 0) {
+                            model.setValueAt(item[1], index, column);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // cancelled or interrupted: keep whatever was already filled
+                }
+            }
+        };
+        worker.execute();
     }
 
     // Sort results by the recorded AFK point distance to origin (0,0), nearest first
@@ -1387,6 +1457,69 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         }
         rows.sort(Comparator.comparingLong(ResultTable::distanceSq));
         searchModel.refresh();
+    }
+
+    /**
+     * Replaces the ocean cell with the distinct biomes of the 58x58 spawn box: the selected rows,
+     * or every row when nothing is selected.
+     */
+    private void listBiomesForRows(boolean batch) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        JTable table = batch ? batchResultTable : searchResultTable;
+        JButton button = batch ? batchListBiomesButton : searchListBiomesButton;
+        int column = ResultTable.modelColumn(ResultTable.OCEAN, batch);
+        if (table == null || button == null || column < 0) {
+            return;
+        }
+        List<String[]> targets = new ArrayList<>();
+        int[] selected = table.getSelectedRows();
+        if (selected.length == 0) {
+            targets.addAll(model.rows());
+        } else {
+            for (int viewRow : selected) {
+                int row = table.convertRowIndexToModel(viewRow);
+                if (row >= 0 && row < model.rows().size()) {
+                    targets.add(model.rows().get(row));
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            return;
+        }
+        String idleText = button.getText();
+        button.setEnabled(false);
+        button.setText(getString("button.listing"));
+        SwingWorker<List<Object[]>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<Object[]> doInBackground() {
+                List<Object[]> filled = new ArrayList<>();
+                for (String[] record : targets) {
+                    String text = OceanCheck.biomeList(record, formatContextMc);
+                    if (text != null && !text.isBlank()) {
+                        filled.add(new Object[]{record, text});
+                    }
+                }
+                return filled;
+            }
+
+            @Override
+            protected void done() {
+                button.setText(idleText);
+                button.setEnabled(true);
+                try {
+                    for (Object[] item : get()) {
+                        String[] record = (String[]) item[0];
+                        int index = model.rows().indexOf(record);
+                        if (index >= 0) {
+                            model.setValueAt(item[1], index, column);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // cancelled: keep whatever was already written
+                }
+            }
+        };
+        worker.execute();
     }
 
     /** Clears the single-seed results (the header is the table's own column header). */
@@ -2361,7 +2494,13 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchColumnsButton.addActionListener(e -> showColumnPicker(batchResultTable, true));
         batchSortButton = new JButton(getString("button.sort"));
         batchSortButton.addActionListener(e -> sortBatchResults());
+        batchCheckAllButton = new JButton(getString("button.checkAllBiomes"));
+        batchCheckAllButton.addActionListener(e -> checkAllBiomes(true));
+        batchListBiomesButton = new JButton(getString("button.listBiomes"));
+        batchListBiomesButton.addActionListener(e -> listBiomesForRows(true));
         exportSortPanel.add(batchExportFullButton);
+        exportSortPanel.add(batchCheckAllButton);
+        exportSortPanel.add(batchListBiomesButton);
         exportSortPanel.add(batchExportSeedsButton);
         exportSortPanel.add(batchCsvButton);
         exportSortPanel.add(batchColumnsButton);
@@ -3057,6 +3196,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (searchStopButton != null) searchStopButton.setText(getString("button.stop"));
         if (searchResetButton != null) searchResetButton.setText(getString("button.reset"));
         if (searchExportButton != null) searchExportButton.setText(getString("button.export"));
+        if (searchCheckAllButton != null) searchCheckAllButton.setText(getString("button.checkAllBiomes"));
+        if (searchListBiomesButton != null) searchListBiomesButton.setText(getString("button.listBiomes"));
         if (searchSortButton != null) searchSortButton.setText(getString("button.sort"));
         if (searchProgressBar != null && !isSearchRunning) {
             searchProgressBar.setString(getString("progress.initial"));
@@ -3103,6 +3244,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (batchStopButton != null) batchStopButton.setText(getString("button.stop"));
         if (batchResetButton != null) batchResetButton.setText(getString("button.reset"));
         if (batchExportFullButton != null) batchExportFullButton.setText(getString("button.exportFull"));
+        if (batchCheckAllButton != null) batchCheckAllButton.setText(getString("button.checkAllBiomes"));
+        if (batchListBiomesButton != null) batchListBiomesButton.setText(getString("button.listBiomes"));
         if (batchExportSeedsButton != null) batchExportSeedsButton.setText(getString("button.exportSeeds"));
         if (batchSortButton != null) batchSortButton.setText(getString("button.sort"));
         if (batchProgressBar != null && !isBatchSearchRunning) {

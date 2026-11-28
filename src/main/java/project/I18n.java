@@ -73,8 +73,9 @@ public final class I18n {
                                    int count, int area, int singleArea, int areaMax,
                                    int areaMaxX, int areaMaxZ, boolean dual,
                                    String oceanTypeKey) {
+        // blank when the search ran without the biome check: the table offers a per-row check
         String ocean = (oceanTypeKey == null || oceanTypeKey.isEmpty())
-                ? "-" : get("result.oceanType." + oceanTypeKey);
+                ? "" : get("result.oceanType." + oceanTypeKey);
         String singlePoint = sx + " " + sz;
         String d1 = x + " " + z;
         String d2 = dual ? x2 + " " + z2 : "-";

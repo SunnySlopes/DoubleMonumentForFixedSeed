@@ -95,6 +95,14 @@ JNIEXPORT void JNICALL Java_project_MonumentFinderBridge_resetSearchState
 JNIEXPORT jint JNICALL Java_project_MonumentFinderBridge_classifyOceanType
   (JNIEnv *, jclass, jlong, jint, jint, jint);
 
+/*
+ * Class:     project_MonumentFinderBridge
+ * Method:    listBiomes
+ * Signature: (JIII)Ljava/lang/String;
+ */
+JNIEXPORT jstring JNICALL Java_project_MonumentFinderBridge_listBiomes
+  (JNIEnv *, jclass, jlong, jint, jint, jint);
+
 #ifdef __cplusplus
 }
 #endif

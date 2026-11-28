@@ -154,3 +154,11 @@ JNIEXPORT jint JNICALL Java_project_MonumentFinderBridge_classifyOceanType
   (JNIEnv *, jclass, jlong seed, jint mc, jint centerX, jint centerZ) {
     return monument_classify_ocean_type(mc, (uint64_t) seed, centerX, centerZ);
 }
+
+JNIEXPORT jstring JNICALL Java_project_MonumentFinderBridge_listBiomes
+  (JNIEnv *env, jclass, jlong seed, jint mc, jint centerX, jint centerZ) {
+    char buf[1024];
+    const int n = monument_list_biomes(mc, (uint64_t) seed, centerX, centerZ, 58, 4, buf,
+                                       (int) sizeof buf);
+    return env->NewStringUTF(n >= 0 ? buf : "");
+}

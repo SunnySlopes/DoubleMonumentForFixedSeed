@@ -178,6 +178,9 @@ public final class MonumentFinderBridge {
     /** @return 0=others, 1=cold, 2=frozen ocean type at pair center */
     public static native int classifyOceanType(long seed, int mc, int centerX, int centerZ);
 
+    /** Distinct surface biomes in the 58x58 spawn box around the point, comma separated. */
+    public static native String listBiomes(long seed, int mc, int centerX, int centerZ);
+
     public static String oceanTypeLabel(long seed, int mc, int centerX, int centerZ) {
         try {
             return switch (classifyOceanType(seed, mc, centerX, centerZ)) {

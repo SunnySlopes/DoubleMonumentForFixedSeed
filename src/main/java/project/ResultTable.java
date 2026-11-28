@@ -86,6 +86,73 @@ final class ResultTable {
         }
         return all;
     }
+    /** Model column index of one record cell (-1 when the tab does not show it). */
+    static int modelColumn(int cellIndex, boolean batch) {
+        int[] cols = panelColumns(batch);
+        for (int i = 0; i < cols.length; i++) {
+            if (cols[i] == cellIndex) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Supplies the ocean label of a row on demand (the search ran without the biome check). */
+    @FunctionalInterface
+    interface OceanChecker {
+        String check(boolean batch, int modelRow);
+    }
+
+    /** Colour of the per-row check affordance. */
+    private static final java.awt.Color CHECK_GREEN = new java.awt.Color(0x1E, 0x8E, 0x3E);
+
+    private static final String PROP_OCEAN_CHECK = "oceanCheck";
+    private static final String PROP_OCEAN_LABEL = "oceanCheckLabel";
+
+    /**
+     * Turns a blank ocean cell into a per-row check: the cell is painted with {@code label} and a
+     * click fills in the biome type. Unchecked rows keep the blank cell so exports stay empty.
+     */
+    static void installOceanCheck(JTable table, boolean batch, String label, OceanChecker checker) {
+        table.putClientProperty(PROP_OCEAN_CHECK, checker);
+        table.putClientProperty(PROP_OCEAN_LABEL, label);
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                int row = table.rowAtPoint(e.getPoint());
+                int col = table.columnAtPoint(e.getPoint());
+                if (row < 0 || col < 0) {
+                    return;
+                }
+                int modelCol = table.convertColumnIndexToModel(col);
+                if (modelCol != modelColumn(OCEAN, batch)) {
+                    return;
+                }
+                Object current = table.getModel().getValueAt(row, modelCol);
+                if (current != null && !current.toString().isBlank()) {
+                    return; // already checked
+                }
+                String value = checker.check(batch, row);
+                if (value != null && !value.isBlank()) {
+                    table.getModel().setValueAt(value, row, modelCol);
+                }
+            }
+        });
+    }
+    /** Row indices whose ocean cell is still blank (the rows a check-all has to fill). */
+    static int[] blankOceanRows(ResultTableModel model, boolean batch) {
+        List<Integer> rows = new ArrayList<>();
+        for (int i = 0; i < model.rows().size(); i++) {
+            if (cell(model.rows().get(i), OCEAN).isBlank()) {
+                rows.add(i);
+            }
+        }
+        int[] out = new int[rows.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = rows.get(i);
+        }
+        return out;
+    }
 
     /** Default CSV selection: the panel columns; the seed only in batch mode. */
     static boolean[] defaultSelection(boolean batch) {
@@ -124,7 +191,7 @@ final class ResultTable {
         table.setRowHeight(Math.max(20, table.getFontMetrics(font).getHeight() + 4));
         // left-align header and cells (the look-and-feel default centres headers and some L&Fs
         // right-align numbers, which would not line up with the values below them)
-        forceLeftAlignment(table);
+        forceLeftAlignment(table, batch);
         installCopyAction(table);
         applyColumnWidths(table, batch);
         return table;
@@ -276,12 +343,25 @@ final class ResultTable {
     }
 
     /** Wraps the look-and-feel renderers so every header/cell is leading-aligned. */
-    private static void forceLeftAlignment(JTable table) {
+    private static void forceLeftAlignment(JTable table, boolean batch) {
         TableCellRenderer cellRenderer = table.getDefaultRenderer(Object.class);
         table.setDefaultRenderer(Object.class, (tbl, value, selected, focused, row, col) -> {
-            Component c = cellRenderer.getTableCellRendererComponent(tbl, value, selected, focused, row, col);
+            String text = value == null ? "" : value.toString();
+            boolean offerCheck = tbl.getClientProperty(PROP_OCEAN_CHECK) != null
+                    && tbl.convertColumnIndexToModel(col) == modelColumn(OCEAN, batch)
+                    && text.isBlank();
+            Object shown = offerCheck ? tbl.getClientProperty(PROP_OCEAN_LABEL) : value;
+            Component c = cellRenderer.getTableCellRendererComponent(tbl, shown, selected, focused, row, col);
             if (c instanceof JLabel label) {
                 label.setHorizontalAlignment(SwingConstants.LEFT);
+                // the per-row check reads as an action: green and bold, plain text otherwise
+                if (offerCheck && !selected) {
+                    label.setForeground(CHECK_GREEN);
+                    label.setFont(label.getFont().deriveFont(Font.BOLD));
+                } else {
+                    label.setForeground(tbl.getForeground());
+                    label.setFont(tbl.getFont());
+                }
             }
             return c;
         });
