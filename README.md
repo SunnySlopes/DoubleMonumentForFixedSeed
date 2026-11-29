@@ -32,7 +32,7 @@ git submodule update --init --recursive
 ./gradlew buildNative MultiMonumentFinderJar
 ```
 
-Output / 输出：`build/libs/MultiMonumentFinder-1.1.jar`
+Output / 输出：`build/libs/MultiMonumentFinder-1.3.1.jar`
 
 The native build needs the MSYS2 UCRT64 toolchain (`gcc`, `g++`, `ninja`, `cmake`) and a JDK 17+. Gradle looks for them in this order:
 
@@ -55,7 +55,7 @@ The native build needs the MSYS2 UCRT64 toolchain (`gcc`, `g++`, `ninja`, `cmake
 ## Run / 运行
 
 ```bash
-java -jar build/libs/MultiMonumentFinder-1.1.jar
+java -jar build/libs/MultiMonumentFinder-1.3.1.jar
 ```
 
 Or use `run.bat` after building.  
@@ -66,7 +66,7 @@ The JAR embeds native libraries under `/native/{windows|linux|macos}/`. You can 
 JAR 内嵌原生库，路径为 `/native/{windows|linux|macos}/`。也可指定库路径运行：
 
 ```bash
-java -Djava.library.path=build/native -jar build/libs/MultiMonumentFinder-1.1.jar
+java -Djava.library.path=build/native -jar build/libs/MultiMonumentFinder-1.3.1.jar
 ```
 
 ---
