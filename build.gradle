@@ -91,9 +91,14 @@ def msys2Path() {
     def configured = readLocalProperties().getProperty('msys2.bin')?.trim()
     if (configured) {
         def dir = new File(configured.replace('\\', '/'))
-        if (!new File(dir, 'gcc.exe').exists()) {
+        // The native build runs all four out of one directory: check the whole set, exactly like
+        // the PATH lookup below, so a half toolchain fails here instead of inside cmake.
+        def missing = nativeToolchain().findAll { exe -> !new File(dir, "${exe}.exe").exists() }
+        if (missing) {
             throw new GradleException(
-                    "local.properties: msys2.bin points at '${configured}' but gcc.exe is not there.")
+                    "local.properties: msys2.bin points at '${configured}', which is not an MSYS2 " +
+                            "bin directory: missing ${missing.join(', ')}. " +
+                            'Point it at e.g. C:/msys64/ucrt64/bin.')
         }
         return dir.absolutePath.replace('\\', '/')
     }
