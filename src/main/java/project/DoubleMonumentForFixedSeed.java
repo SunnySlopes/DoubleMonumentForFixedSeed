@@ -1486,6 +1486,14 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (targets.isEmpty()) {
             return;
         }
+        // It overwrites the ocean type of every row it touches and nothing but a new search
+        // brings that back, and "nothing selected" means the whole tab: say so first.
+        int answer = JOptionPane.showConfirmDialog(this,
+                getString("confirm.listBiomes", targets.size()),
+                getString("prompt.warning"), JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (answer != JOptionPane.YES_OPTION) {
+            return;
+        }
         String idleText = button.getText();
         button.setEnabled(false);
         button.setText(getString("button.listing"));
