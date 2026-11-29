@@ -231,6 +231,10 @@ int monument_classify_ocean_type(
     return monument_classify_ocean_type_g(&g, mc, centerX, centerZ);
 }
 
+// getStructurePos returns the region chunk corner; the 58x58 box spans [pos-29, pos+28] (centre = pos, in-game verified 2026-08-28). Area is anchor-invariant but the reported AFK point is only correct with this anchor.
+#define AFK_BOX_LO(ax) (-(((ax) + 1) / 2))         // -29 for 58
+#define AFK_BOX_HI(ax) (AFK_BOX_LO(ax) + (ax) - 1) // +28 for 58
+
 // Distinct surface biomes of the spawning boxes of n monuments (the size x size block box
 // around each of them), as a comma separated list of cubiomes names. Sampled at the 1:4 biome
 // resolution the ocean classification uses; used by "list all biomes".
@@ -255,10 +259,11 @@ int monument_list_biomes(
     memset(seen, 0, sizeof seen);
     int ids[256];
     int nIds = 0;
-    const int half = size / 2;
+    // Exactly the box the area scan uses: [pos - 29, pos + 28] for size 58. A closed -half..+half
+    // loop would span 59 blocks, one past the +28 edge of the spawn box.
     for (int m = 0; m < n; m++) {
-        for (int dx = -half; dx <= half; dx += step) {
-            for (int dz = -half; dz <= half; dz += step) {
+        for (int dx = AFK_BOX_LO(size); dx <= AFK_BOX_HI(size); dx += step) {
+            for (int dz = AFK_BOX_LO(size); dz <= AFK_BOX_HI(size); dz += step) {
                 // scale 4 = 1:4, i.e. the coordinate is in blocks >> 2, y=63 is the water surface
                 int id = getBiomeAt(&g.gen, 4, (xs[m] + dx) >> 2, 63, (zs[m] + dz) >> 2);
                 if (id < 0 || id > 255 || seen[id])
@@ -310,10 +315,6 @@ static const double AFK_INNER_RSQ = 24.0 * 24.0;
 // candidate-window pad: the ring optimum may sit just outside the group's box extents
 // (a dummy 25+ blocks out has a fully clear 24-inner disk), so windows are padded by this
 #define DUAL_WIN_PAD (DUAL_INNER_R + 1)
-
-// getStructurePos returns the region chunk corner; the 58x58 box spans [pos-29, pos+28] (centre = pos, in-game verified 2026-08-28). Area is anchor-invariant but the reported AFK point is only correct with this anchor.
-#define AFK_BOX_LO(ax) (-(((ax) + 1) / 2))         // -29 for 58
-#define AFK_BOX_HI(ax) (AFK_BOX_LO(ax) + (ax) - 1) // +28 for 58
 
 typedef struct {
     const MonumentBlockPos *p;
