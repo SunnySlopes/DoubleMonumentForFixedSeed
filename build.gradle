@@ -67,6 +67,25 @@ def findOnPath(String exe) {
     }
 }
 
+// What the native build runs out of one directory. (A method, not a script variable: the lookup
+// functions below run at task time and cannot see variables declared in the script body.)
+def nativeToolchain() {
+    return ['gcc', 'g++', 'ninja', 'cmake']
+}
+
+// The first directory on PATH that holds the whole toolchain. A lone gcc.exe (IDEs ship one) is
+// skipped: picking it would only fail later on the tools it lacks.
+def findToolchainOnPath() {
+    def path = System.getenv('PATH')
+    if (!path) {
+        return null
+    }
+    def tools = nativeToolchain()
+    return path.split(File.pathSeparator).find { dir ->
+        dir && tools.every { exe -> new File(dir, "${exe}.exe").exists() }
+    }
+}
+
 // Toolchain locations live in local.properties (not committed); env vars and PATH are the fallback.
 def msys2Path() {
     def configured = readLocalProperties().getProperty('msys2.bin')?.trim()
@@ -78,12 +97,19 @@ def msys2Path() {
         }
         return dir.absolutePath.replace('\\', '/')
     }
-    def onPath = findOnPath('gcc.exe')
+    def onPath = findToolchainOnPath()
     if (onPath) {
         return new File(onPath).absolutePath.replace('\\', '/')
     }
-    throw new GradleException('No MSYS2 toolchain found: set msys2.bin in local.properties ' +
-            '(e.g. msys2.bin=C:/msys64/ucrt64/bin) or put gcc on PATH.')
+    def lone = findOnPath('gcc.exe')
+    def missing = lone ? nativeToolchain().findAll { !new File(lone, "${it}.exe").exists() } : []
+    throw new GradleException(lone
+            ? "The first gcc.exe on PATH is in '${lone}', which is not an MSYS2 toolchain: the native " +
+              "build also needs ${missing.join(', ')} there. " +
+              'Set msys2.bin in local.properties (e.g. msys2.bin=C:/msys64/ucrt64/bin), or put the ' +
+              'MSYS2 bin directory ahead of it on PATH.'
+            : 'No MSYS2 toolchain found: set msys2.bin in local.properties ' +
+              '(e.g. msys2.bin=C:/msys64/ucrt64/bin) or put the MSYS2 bin directory on PATH.')
 }
 
 def resolveJavaHome() {

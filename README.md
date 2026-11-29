@@ -34,9 +34,21 @@ git submodule update --init --recursive
 
 Output / 输出：`build/libs/MultiMonumentFinder-1.1.jar`
 
-On Windows with MSYS2, ensure `C:\msys64\ucrt64\bin` (or `mingw64\bin`) is on `PATH` when running Gradle.
+The native build needs the MSYS2 UCRT64 toolchain (`gcc`, `g++`, `ninja`, `cmake`) and a JDK 17+. Gradle looks for them in this order:
 
-Windows + MSYS2 环境下，运行 Gradle 前请将 `C:\msys64\ucrt64\bin`（或 `mingw64\bin`）加入 `PATH`。
+1. `local.properties` next to `build.gradle` (not committed) - the place to name them when they are not on `PATH`:
+
+   ```properties
+   msys2.bin=C:/msys64/ucrt64/bin
+   java.home=C:/Users/<you>/jdk-17
+   ```
+
+2. The environment: `JAVA_HOME`, and the first directory on `PATH` that holds all four MSYS2 tools. A directory with only `gcc.exe`, such as the compiler bundled with an IDE, is skipped.
+
+原生构建需要 MSYS2 UCRT64 工具链（`gcc`、`g++`、`ninja`、`cmake`）和 JDK 17+。Gradle 按以下顺序查找：
+
+1. `build.gradle` 旁的 `local.properties`（不入库）——工具不在 `PATH` 上时在这里指定，内容同上。
+2. 环境变量：`JAVA_HOME`，以及 `PATH` 上第一个四个工具齐全的 MSYS2 目录。只有 `gcc.exe` 的目录（例如 IDE 自带的编译器）会被跳过。
 
 ---
 
