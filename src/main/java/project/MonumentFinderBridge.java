@@ -37,8 +37,14 @@ public final class MonumentFinderBridge {
     public static final String VERSION_LABEL = "1.18~26.3+";
     public static final String[] SUPPORTED_VERSION_LABELS = { VERSION_LABEL };
 
-    /** ints per result: x, z, x2, z2, singleX, singleZ, dx, dz, count, area, singleArea, areaMax, areaMaxX, areaMaxZ, dual */
-    public static final int PAIR_STRIDE = 15;
+    /**
+     * Ints per result: x, z, x2, z2, singleX, singleZ, dx, dz, count, area, singleArea, areaMax,
+     * areaMaxX, areaMaxZ, dual, then the x, z of up to four monuments (the first {@code count}
+     * are the group's).
+     */
+    public static final int PAIR_STRIDE = 23;
+    /** Where the monument coordinates start inside one result. */
+    public static final int PAIR_MONUMENTS = 15;
 
     static {
         loadNativeLibrary();
@@ -178,8 +184,14 @@ public final class MonumentFinderBridge {
     /** @return 0=others, 1=cold, 2=frozen ocean type at pair center */
     public static native int classifyOceanType(long seed, int mc, int centerX, int centerZ);
 
-    /** Distinct surface biomes in the 58x58 spawn box around the point, comma separated. */
-    public static native String listBiomes(long seed, int mc, int centerX, int centerZ);
+    /**
+     * Distinct surface biomes in the spawning boxes of the monuments (the 58x58 block box
+     * around each of them), comma separated registry names.
+     *
+     * @param xs x of each monument, {@code zs} likewise; the first {@code min(xs.length, zs.length)}
+     *           (at most four) are used
+     */
+    public static native String listBiomes(long seed, int mc, int[] xs, int[] zs);
 
     public static String oceanTypeLabel(long seed, int mc, int centerX, int centerZ) {
         try {

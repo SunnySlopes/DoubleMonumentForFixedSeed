@@ -74,11 +74,11 @@ int monument_exists_at_block_g(
 #define OCEAN_MASK_LUKEWARM 0x08
 #define OCEAN_MASK_WARM 0x10
 
-/** Distinct surface biome names inside a size x size block box centred on (centerX, centerZ),
- *  sampled every `step` blocks at 1:4 resolution; comma separated, ascending biome id.
- *  Returns the number of bytes written, or -1 on bad arguments. */
-int monument_list_biomes(int mc, uint64_t seed, int centerX, int centerZ, int size, int step,
-                         char *out, int cap);
+/** Distinct surface biome names inside the spawning boxes of n monuments (the size x size
+ *  block box around each (xs[i], zs[i])), sampled every `step` blocks at 1:4 resolution; comma
+ *  separated, ascending biome id. Returns the number of bytes written, or -1 on bad arguments. */
+int monument_list_biomes(int mc, uint64_t seed, const int *xs, const int *zs, int n, int size,
+                         int step, char *out, int cap);
 
 /** Legacy primary ocean type at pair center: 0=others, 1=cold, 2=frozen */
 int monument_classify_ocean_type(

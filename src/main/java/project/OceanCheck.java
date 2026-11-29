@@ -21,14 +21,27 @@ final class OceanCheck {
         return key == null || key.isEmpty() ? null : I18n.get("result.oceanType." + key);
     }
 
-    /** Distinct surface biomes in the 58x58 spawn box of the record, comma separated. */
+    /**
+     * Distinct surface biomes in the spawning boxes of the record's monuments (the 58x58 block
+     * box around each of them), comma separated - or null when it cannot be computed. The
+     * recorded point is no use here: it is where the player stands, some 76 blocks away from a
+     * lone monument and the midpoint for a pair.
+     */
     static String biomeList(String[] record, int mc) {
-        int[] point = point(record);
-        if (point == null) {
+        long seed = seedOf(record);
+        int[] monuments = ResultTable.monuments(record);
+        if (seed < 0 || monuments == null) {
             return null;
         }
+        int n = monuments.length / 2;
+        int[] xs = new int[n];
+        int[] zs = new int[n];
+        for (int i = 0; i < n; i++) {
+            xs[i] = monuments[2 * i];
+            zs[i] = monuments[2 * i + 1];
+        }
         try {
-            return localize(MonumentFinderBridge.listBiomes(seedOf(record), mc, point[0], point[1]));
+            return localize(MonumentFinderBridge.listBiomes(seed, mc, xs, zs));
         } catch (RuntimeException e) {
             return null;
         }

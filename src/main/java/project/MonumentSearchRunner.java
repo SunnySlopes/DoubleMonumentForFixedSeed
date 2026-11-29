@@ -404,8 +404,10 @@ public class MonumentSearchRunner {
             int areaMaxX = raw[i + 12];
             int areaMaxZ = raw[i + 13];
             boolean dual = raw[i + 14] != 0;
+            String monuments = ResultTable.monumentsCell(raw, i + MonumentFinderBridge.PAIR_MONUMENTS,
+                    count);
             String line = resultFormatter.format(x, z, x2, z2, sx, sz, count, area, singleArea,
-                    areaMax, areaMaxX, areaMaxZ, dx, dz, dual);
+                    areaMax, areaMaxX, areaMaxZ, dx, dz, dual, monuments);
             synchronized (emittedResults) {
                 if (!emittedResults.add(line)) {
                     continue;

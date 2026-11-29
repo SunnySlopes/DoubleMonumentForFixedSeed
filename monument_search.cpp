@@ -376,6 +376,10 @@ bool emitGroup(SearchContext &ctx, const MonumentBlockPos *pts, int nn,
     hit.dx = maxX - minX;
     hit.dz = maxZ - minZ;
     hit.count = nn;
+    for (int i = 0; i < nn; i++) {
+        hit.mx[i] = pts[i].x;
+        hit.mz[i] = pts[i].z;
+    }
     hit.areaMax = areaMax;
     hit.areaMaxX = areaMaxX;
     hit.areaMaxZ = areaMaxZ;
@@ -498,6 +502,10 @@ void processChunk(
                         hit.dx = std::abs(q.x - p.x);
                         hit.dz = std::abs(q.z - p.z);
                         hit.count = 2;
+                        hit.mx[0] = p.x;
+                        hit.mz[0] = p.z;
+                        hit.mx[1] = q.x;
+                        hit.mz[1] = q.z;
                         {
                             const int pa = monument_pattern_single(2, pair, nullptr, nullptr);
                             hit.area = pa >= 0 ? pa

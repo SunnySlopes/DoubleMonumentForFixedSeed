@@ -46,22 +46,27 @@ final class ResultTable {
     static final int DUAL_AREA = 7;
     static final int AREA_MAX = 8;
     static final int GATE = 9;
-    static final int CELLS = 10;
+    /** The group's monuments ("x z" joined by "; "): carried for the on-demand biome list, never
+     *  shown in the panels nor offered to the exports. */
+    static final int MONUMENTS = 10;
+    static final int CELLS = 11;
 
-    /** Cell keys, also the i18n suffix of the header names ({@code col.<key>}). */
+    /** Cell keys, also the i18n suffix of the header names ({@code col.<key>}) of the cells
+     *  {@link #allColumns()} offers. */
     static final String[] KEYS = {
             "seed", "singlePoint", "singleArea", "ocean", "level", "d1", "d2", "dualArea",
-            "areaMax", "gate"
+            "areaMax", "gate", "monuments"
     };
 
     /** Display widths in monospace cells (a CJK glyph counts as two), used by the text export. */
-    private static final int[] WIDTHS = {21, 21, 16, 12, 10, 21, 21, 16, 16, 21};
+    private static final int[] WIDTHS = {21, 21, 16, 12, 10, 21, 21, 16, 16, 21, 85};
 
     /** Widest cell each column can ever hold; drives the table column widths. */
     private static final String[] SAMPLES = {
             "-9223372036854775808", "-30000000 -30000000", "13456", "frozen",
             "4", "-30000000 -30000000", "-30000000 -30000000", "13456", "13456",
-            "-3750000 -3750000"
+            "-3750000 -3750000",
+            "-30000000 -30000000; -30000000 -30000000; -30000000 -30000000; -30000000 -30000000"
     };
 
     /** Panel columns: the requested columns; the batch tab prefixes the seed. */
@@ -78,13 +83,56 @@ final class ResultTable {
         return batch ? PANEL_BATCH : PANEL_SINGLE;
     }
 
-    /** All cells in key order (the CSV selector offers these). */
+    /** All cells the CSV selector offers, in key order (the {@link #MONUMENTS} cell is not among them). */
     static int[] allColumns() {
-        int[] all = new int[CELLS];
-        for (int i = 0; i < CELLS; i++) {
+        int[] all = new int[MONUMENTS];
+        for (int i = 0; i < MONUMENTS; i++) {
             all[i] = i;
         }
         return all;
+    }
+
+    /**
+     * Text of the {@link #MONUMENTS} cell for the {@code count} monuments stored as x, z pairs
+     * in a flat result row from {@code base} ("-": none).
+     */
+    static String monumentsCell(int[] raw, int base, int count) {
+        int n = Math.max(0, Math.min(4, count));
+        if (raw == null || base < 0 || base + 2 * n > raw.length || n == 0) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder(16 * n);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append("; ");
+            }
+            sb.append(raw[base + 2 * i]).append(' ').append(raw[base + 2 * i + 1]);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The record's monuments as flat x, z pairs (2 per monument), or null when the record
+     * carries none (older records, or unparsable text).
+     */
+    static int[] monuments(String[] record) {
+        String text = record != null && record.length > MONUMENTS ? record[MONUMENTS] : null;
+        if (text == null || text.isBlank() || "-".equals(text.trim())) {
+            return null;
+        }
+        String[] points = text.trim().split(";");
+        int[] out = new int[2 * points.length];
+        int n = 0;
+        for (String point : points) {
+            int[] xz = OceanCheck.parseXz(point);
+            if (xz == null) {
+                return null;
+            }
+            out[2 * n] = xz[0];
+            out[2 * n + 1] = xz[1];
+            n++;
+        }
+        return n == 0 ? null : out;
     }
     /** Model column index of one record cell (-1 when the tab does not show it). */
     static int modelColumn(int cellIndex, boolean batch) {

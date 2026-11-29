@@ -231,19 +231,21 @@ int monument_classify_ocean_type(
     return monument_classify_ocean_type_g(&g, mc, centerX, centerZ);
 }
 
-// Distinct surface biomes of a square block box, as a comma separated list of cubiomes names.
-// Sampled at the 1:4 biome resolution the ocean classification uses; used by "list all biomes".
+// Distinct surface biomes of the spawning boxes of n monuments (the size x size block box
+// around each of them), as a comma separated list of cubiomes names. Sampled at the 1:4 biome
+// resolution the ocean classification uses; used by "list all biomes".
 int monument_list_biomes(
     int mc,
     uint64_t seed,
-    int centerX,
-    int centerZ,
+    const int *xs,
+    const int *zs,
+    int n,
     int size,
     int step,
     char *out,
     int cap)
 {
-    if (!out || cap <= 1 || size <= 0 || step <= 0)
+    if (!out || cap <= 1 || size <= 0 || step <= 0 || !xs || !zs || n < 1 || n > 4)
         return -1;
 
     MonumentGenerator g;
@@ -252,20 +254,22 @@ int monument_list_biomes(
     unsigned char seen[256];
     memset(seen, 0, sizeof seen);
     int ids[256];
-    int n = 0;
+    int nIds = 0;
     const int half = size / 2;
-    for (int dx = -half; dx <= half; dx += step) {
-        for (int dz = -half; dz <= half; dz += step) {
-            // scale 4 = 1:4, i.e. the coordinate is in blocks >> 2, y=63 is the water surface
-            int id = getBiomeAt(&g.gen, 4, (centerX + dx) >> 2, 63, (centerZ + dz) >> 2);
-            if (id < 0 || id > 255 || seen[id])
-                continue;
-            seen[id] = 1;
-            ids[n++] = id;
+    for (int m = 0; m < n; m++) {
+        for (int dx = -half; dx <= half; dx += step) {
+            for (int dz = -half; dz <= half; dz += step) {
+                // scale 4 = 1:4, i.e. the coordinate is in blocks >> 2, y=63 is the water surface
+                int id = getBiomeAt(&g.gen, 4, (xs[m] + dx) >> 2, 63, (zs[m] + dz) >> 2);
+                if (id < 0 || id > 255 || seen[id])
+                    continue;
+                seen[id] = 1;
+                ids[nIds++] = id;
+            }
         }
     }
 
-    for (int i = 1; i < n; i++) { // insertion sort: ascending id keeps the text stable
+    for (int i = 1; i < nIds; i++) { // insertion sort: ascending id keeps the text stable
         int v = ids[i];
         int j = i - 1;
         while (j >= 0 && ids[j] > v) {
@@ -276,7 +280,7 @@ int monument_list_biomes(
     }
 
     int used = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < nIds; i++) {
         const char *name = biome2str(mc, ids[i]);
         if (!name || !*name)
             continue;

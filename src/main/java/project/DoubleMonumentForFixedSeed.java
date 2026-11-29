@@ -439,7 +439,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     private String formatGroupResult(int x, int z, int x2, int z2, int sx, int sz, int count,
                                      int area, int singleArea, int areaMax, int areaMaxX,
-                                     int areaMaxZ, int dx, int dz, boolean dual) {
+                                     int areaMaxZ, int dx, int dz, boolean dual, String monuments) {
         String oceanTypeKey = null;
         if (isBiomeCheckSelected()) {
             // dual: classify at the midpoint of the two dummy points
@@ -448,7 +448,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             oceanTypeKey = MonumentFinderBridge.oceanTypeLabel(formatContextSeed, formatContextMc, cx, cz);
         }
         return I18n.formatRow(formatContextSeed, x, z, x2, z2, sx, sz, count, area, singleArea,
-                areaMax, areaMaxX, areaMaxZ, dual, oceanTypeKey);
+                areaMax, areaMaxX, areaMaxZ, dual, oceanTypeKey, monuments);
     }
 
     private void fillPairLevelComboItems(JComboBox<String> combo) {
@@ -1460,8 +1460,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     }
 
     /**
-     * Replaces the ocean cell with the distinct biomes of the 58x58 spawn box: the selected rows,
-     * or every row when nothing is selected.
+     * Replaces the ocean cell with the distinct biomes of the group's 58x58 spawn boxes (one
+     * around each monument): the selected rows, or every row when nothing is selected.
      */
     private void listBiomesForRows(boolean batch) {
         ResultTableModel model = batch ? batchModel : searchModel;
