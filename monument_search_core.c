@@ -230,6 +230,7 @@ int monument_classify_ocean_type(
     monument_init_generator(&g, mc, seed);
     return monument_classify_ocean_type_g(&g, mc, centerX, centerZ);
 }
+
 // Distinct surface biomes of a square block box, as a comma separated list of cubiomes names.
 // Sampled at the 1:4 biome resolution the ocean classification uses; used by "list all biomes".
 int monument_list_biomes(
