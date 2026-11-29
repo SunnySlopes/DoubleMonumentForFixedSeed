@@ -250,7 +250,14 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     /** Which computed area the threshold is compared against (0 single, 1 dual, 2 gate). */
     private int selectedFilterMode() {
-        int mode = selectedAreaTypeMode(isBatchSearchRunning);
+        boolean batch = isBatchSearchRunning;
+        // A search needs a basis. With the area filter on and the dropdown empty (its area was
+        // unchecked), the first enabled area is used - and shown, so the threshold is not
+        // compared against something the window does not display.
+        if (isMinAreaEnabled()) {
+            ensureAreaTypeSelected(batch);
+        }
+        int mode = selectedAreaTypeMode(batch);
         if (mode < 0) {
             // empty dropdown: fall back to the first enabled area so the search still has a basis
             int[] modes = checkedModes(isBatchSearchRunning);
@@ -307,6 +314,14 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private int selectedAreaTypeMode(boolean batch) {
         return selectedModeOf(batch ? batchAreaTypeComboBox : searchAreaTypeComboBox,
                 batch ? batchAreaTypeModes : searchAreaTypeModes);
+    }
+
+    /** Selects the first offered area when the dropdown has items but no selection. */
+    private void ensureAreaTypeSelected(boolean batch) {
+        JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
+        if (combo != null && combo.getItemCount() > 0 && combo.getSelectedIndex() < 0) {
+            combo.setSelectedIndex(0);
+        }
     }
 
     /** Enabled modes of the three switches, in single / dual / gate order (pure, testable). */
@@ -395,6 +410,16 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 combo.setSelectedIndex(i);
                 return;
             }
+        }
+    }
+
+    /** Saves the threshold basis, or drops the stored one while the dropdown has no selection. */
+    private void putFilterMode(java.util.prefs.Preferences p, String key, boolean batch) {
+        int mode = selectedAreaTypeMode(batch);
+        if (mode >= 0) {
+            p.putInt(key, mode);
+        } else {
+            p.remove(key);
         }
     }
 
@@ -536,6 +561,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 p.putBoolean("s.minAreaOn", searchMinAreaCheckBox.isSelected());
                 p.putInt("s.mode", modesOf(searchSingleModeCheckBox, searchDualModeCheckBox,
                         searchGateModeCheckBox));
+                putFilterMode(p, "s.filterMode", false);
             }
             if (squareSideCheckBox != null) {
                 p.putBoolean("s.squareOn", squareSideCheckBox.isSelected());
@@ -556,6 +582,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 p.putBoolean("b.minAreaOn", batchMinAreaCheckBox.isSelected());
                 p.putInt("b.mode", modesOf(batchSingleModeCheckBox, batchDualModeCheckBox,
                         batchGateModeCheckBox));
+                putFilterMode(p, "b.filterMode", true);
             }
             if (batchSquareSideCheckBox != null) {
                 p.putBoolean("b.squareOn", batchSquareSideCheckBox.isSelected());
