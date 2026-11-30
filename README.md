@@ -136,19 +136,19 @@ The search area is measured in regions: `(MaxX - MinX) × (MaxZ - MinZ)`. Above 
 
 ### Tab 1: Single seed search / 单种子搜索
 
-| Field / 字段 | 中文                                       | English                                          |
-|------------|------------------------------------- -----|--------------------------------------------------|
-| Seed       | **种子**                                   | **Seed**                                         |
-| Threads    | **线程数**                                  | **Thread Count**                                 |
-| Version    | **版本** (1.18~26.3+，仅一个选项)              | **Version** (1.18~26.3+, single option)          |
-| Pair Level | **相邻神殿组** (2 / 3,4 / 4)               | **Group size** (2 / 3,4 / 4)                     |
-| Min Area   | **最小可用面积（可选）** + 面积类型下拉（单人/双人/单门最小面积） | **Min usable area (optional)** + area type (single / dual / gate) |
-| Search mode| **搜索单假人 / 搜索双假人 / 搜索单门**（可多选：决定计算哪些面积，仅 3/4 连） | **Single dummy / Dual dummy / Single gate** (multi-select: which areas to compute, 3/4 only) |
-| Region     | **MinX / MaxX / MinZ / MaxZ (×512)**     | same                                             |
-| Square side| **正方形区域边长**（默认 256，勾选）                   | **Square side length** (default 256, checked)    |
-| Language   | **语言** (Chinese / English)               | **Language** (Chinese / English)                 |
-| Option     | **找到符合条件的多连时立即暂停**                       | **Pause immediately when a valid pair is found** |
-| Option     | **群系检查**                                 | **Biome check**                                  |
+| Field / 字段  | 中文                                             | English                                                                                      |
+|-------------|------------------------------------------------|----------------------------------------------------------------------------------------------|
+| Seed        | **种子**                                         | **Seed**                                                                                     |
+| Threads     | **线程数**                                        | **Thread Count**                                                                             |
+| Version     | **版本** (1.18~26.3+，仅一个选项)                      | **Version** (1.18~26.3+, single option)                                                      |
+| Pair Level  | **相邻神殿组** (2 / 3,4 / 4)                        | **Group size** (2 / 3,4 / 4)                                                                 |
+| Min Area    | **最小可用面积（可选）** + 面积类型下拉（单人/双人/单门最小面积）          | **Min usable area (optional)** + area type (single / dual / gate)                            |
+| Search mode | **搜索单假人 / 搜索双假人 / 搜索单门**（可多选：决定计算哪些面积，仅 3/4 连） | **Single dummy / Dual dummy / Single gate** (multi-select: which areas to compute, 3/4 only) |
+| Region      | **MinX / MaxX / MinZ / MaxZ (×512)**           | same                                                                                         |
+| Square side | **正方形区域边长**（默认 256，勾选）                         | **Square side length** (default 256, checked)                                                |
+| Language    | **语言** (Chinese / English)                     | **Language** (Chinese / English)                                                             |
+| Option      | **找到符合条件的多连时立即暂停**                             | **Pause immediately when a valid pair is found**                                             |
+| Option      | **群系检查**                                       | **Biome check**                                                                              |
 
 > Pausing applies to every accepted result: for 2-monument pairs low-efficiency pairs are skipped, for 3/4-monument groups each accepted row triggers the pause. The pause is applied by the native search itself, so the UI switches to **继续 / Resume**.
 > 暂停对每条被接受的结果都生效：2 连会跳过低效对，3/4 连则是每条输出的组都会触发；暂停由原生搜索自身完成，界面会切换成 **继续**。
@@ -185,8 +185,8 @@ The search area is measured in regions: `(MaxX - MinX) × (MaxZ - MinZ)`. Above 
   **搜索模式**（仅 3/4 连，可任意多选）：三个开关决定**算哪些面积**——**搜索单假人** 算单点最优面积、**搜索双假人** 算双点并集（跨度 ≤256）、**搜索单门** 算一个 257×257 footprint 内不限人数的上限。**面积类型下拉决定阈值作用在哪种面积上**，只有该面积达标才输出（不是“任一达标”）。其余已算出的面积照样填进行里：例如三个都勾、下拉选“单人最小面积”，单点达标就会输出，同时带出双假人坐标与单门上限。
 - **Dual-dummy mode / 双假人模式**：tick **同时搜索双假人挂机最优点与最大单门可利用刷怪面积** (3/4 only) to search the optimal **two** AFK points instead of one: a spawning block counts when within 128 blocks of *either* dummy, and `面积` becomes the union of both. **The counted area must satisfy max−min ≤ 256 per axis** (a single 128-disk spans exactly 256, i.e. 257 block columns, so only dual pairs sprawled wider than one disk are excluded). Only groups where the dual pair beats the single optimum are reported; every result also carries the optimal **single-dummy** area and point (`单假人最优面积` / `单假人最优坐标`; that point is one attaining cell of the optimum and may differ by a few blocks from the single-mode AFK point at the same area) plus the single-gate ceiling `单门可利用面积上限` (`area_max`) and its nether portal `单门地狱门坐标`. The same min-area threshold applies to the two-point union — raise it accordingly (e.g. 8500+ for triples; 10092 = 3 full boxes is a natural target, 13456 the quad ceiling). Solver: alternating exact maximization on `union(a,b) = cov(a) + |disk(b)\disk(a)|` — each half-step is exact, the joint optimum is a seeded heuristic (checked against brute-force restarts: 39/40 random groups matched exactly, worst gap 1 block). Cost ≈7–10× a single-point solve per candidate group (measured over 400 random groups), so the whole search slows down only in proportion to how many groups pass the prefilter.  
   勾选**同时搜索双假人挂机最优点与最大单门可利用刷怪面积**（仅 3/4 连）后，搜索最优的**两个**假人挂机位置：刷怪方块只要落在任一假人 128 格内即计入，`面积` 为两点并集，且**计入面积的每轴 max−min ≤ 256**（单盘投影恰好 256，即 257 列，因此只会排除比单盘更散的双点布局）。仅报告双门严格优于单门的组；每条结果同时给出**单门**最大可用面积与最优点（`单假人最优面积` / `单假人最优坐标`；该点是最优解的一个取到点，与单点模式给出的重心点可能相差数格而面积相同），以及**单门可利用面积上限**（`area_max`）与它的下界门坐标（`单门地狱门坐标`）。阈值作用于双点并集——请相应调高（三连建议 8500 起，10092 = 三盒全覆盖是自然目标，四连上限 13456）。求解采用恒等式 `union(a,b) = cov(a) + |disk(b)\disk(a)|` 的交替精确最大化：每个半步都是精确最优，整体为多起点启发式（与暴力随机重启对照：40 组中 39 组完全一致，最大差 1 格）。单个候选组的双点求解约为单点求解的 7–10 倍（400 组实测），整体搜索耗时的增加取决于通过预筛的组数。
-- **Biome check on demand / 按需群系检查**：with the biome check switched off the search never looks at biomes, so the ocean-type cell stays empty and a small green **检查 / Check** appears in it; one click fills that row in (dual groups are sampled at the midpoint of the two dummies, single groups at their point). **一键群系检查 / Check all biomes** fills every still-empty row of that tab, and **列出全部群系 / List all biomes** replaces the cell with every biome found in the group's **58×58 spawn boxes** — the box around each monument, the only place guardians spawn; the recorded point is merely where the player stands (4-block step, 1:4 biome resolution, about 1 ms per row for a pair and 4 ms for a quadruple, so 25–80 s for 20 000 rows) — only the selected rows, or all rows when nothing is selected. It asks first: it replaces the ocean type of those rows, and only a new search brings it back. Both run in the background and keep the window responsive. Biome names follow the UI language and use Minecraft's official translations; the few without one keep their registry name. Rows that were never checked keep their empty cell, and that is what the exports write.  
-  **按需群系检查**：关掉群系检查后搜索完全不看群系，海洋群系一格留空，格内出现一个绿色小 **检查** 按钮，点一下就把这一行算出来（二连取两假人中点、单点取该点）。**一键群系检查** 补齐该页所有还空着的行；**列出全部群系** 把该格换成组内每座神殿的 **58×58 刷怪盒**（以神殿为中心，守卫者只会在这种盒子里生成；记录的挂机点只是玩家站的位置）里出现的全部群系（4 格步长、1:4 群系分辨率，二连约 1 ms 一行、四连约 4 ms，2 万行约 25–80 s）——只处理选中的行，没有选中就处理全部。它会先弹窗确认：这些行的海洋群系类型会被覆盖，只有重新搜索才能恢复。两者都在后台跑，窗口不会卡住。群系名跟随界面语言、使用 Minecraft 官方译名，少数没有译名的保留注册名。从未检查过的行保持空单元格，导出写出的也就是空。
+- **Biome check on demand / 按需群系检查**：with the biome check switched off the search never looks at biomes, so the ocean-type cell stays empty and a small green **检查 / Check** appears in it; one click fills that row in (dual groups are sampled at the midpoint of the two dummies, single groups at their point). **一键群系检查 / Check all biomes** fills every still-empty row of that tab, and **列出全部群系 / List all biomes** replaces the cell with every biome found in the group's **58×58 spawn boxes** — the box around each monument, the only place guardians spawn; the recorded point is merely where the player stands (4-block step, 1:4 biome resolution, about 1 ms per row for a pair and 2 ms for a quadruple, so 20–40 s for 20 000 rows) — only the selected rows, or all rows when nothing is selected. It asks first: it replaces the ocean type of those rows, and only a new search brings it back. Both run in the background and keep the window responsive. Biome names follow the UI language and use Minecraft's official translations. Rows that were never checked keep their empty cell, and that is what the exports write.  
+  **按需群系检查**：关掉群系检查后搜索完全不看群系，海洋群系一格留空，格内出现一个绿色小 **检查** 按钮，点击后算出此格（二连取两假人中点、单点取该点）。**一键群系检查** 补齐该页所有还空着的行；**列出全部群系** 把该格换成组内每座神殿的 **58×58 刷怪盒**里出现的全部群系（4 格步长、1:4 群系分辨率，二连约 1 ms 一行、四连约 2 ms，2 万行约 20–40 s），只处理选中的行，没有选中就处理全部。会先弹窗确认：‘这些行的海洋群系类型会被覆盖，只有重新搜索才能恢复’。两者都在后台跑，窗口不会卡住。群系名跟随界面语言、使用 Minecraft 官方译名。从未检查过的行保持空单元格，导出写出的也就是空。
 
 ---
 
@@ -204,16 +204,16 @@ The batch tab also provides **Pair Level** and **Min Usable Area** settings (sam
 
 ## Project layout / 项目结构
 
-| Path                                             | Description / 说明                                                                                                               |
-|-------------------------------------- ------------|--------------------------------------------------------------------------------------------------------------------------------|
-| `src/main/java/project/`                         | Swing UI (`DoubleMonumentForFixedSeed`), JNI bridge (`MonumentFinderBridge`), runner (`MonumentSearchRunner`), on-demand biome check (`OceanCheck`) / 界面、JNI 桥接、搜索编排、按需群系检查（`OceanCheck`） |
-| `src/test/java/project/`                         | JNI smoke test (`MonumentNativeSmokeTest`) / JNI 冒烟测试 |
-| `tools/validate_afk.c`                           | Brute-force property validation for the AFK solvers / 求解器属性验证（暴力对拍） |
-| `tools/gen_pattern_table.c`, `monument_pattern_table.h`, `monument_pattern.c` | Pair/triple placement table: generator, generated data, lookup / 二连、三连摆位表：生成器、生成的数据、查表 |
-| `src/main/resources/messages_*.properties`       | UI i18n strings (zh_CN / en_US) / 界面国际化文案                                                                                      |
-| `monument_search.cpp` / `monument_search_core.c` | C++ search, cubiomes calls and the spawn-box biome list (`monument_list_biomes`) / C++ 搜索、cubiomes 调用，以及刷怪盒群系列举（`monument_list_biomes`）                                                                            |
-| `jni/`                                           | JNI glue and CMake target `monumentFinderLibJ`                                                                                 |
-| `cubiomes/`                                      | git submodule ([xpple/cubiomes](https://github.com/xpple/cubiomes))                                                            |
+| Path                                                                          | Description / 说明                                                                                                                                                                          |
+|-------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `src/main/java/project/`                                                      | Swing UI (`DoubleMonumentForFixedSeed`), JNI bridge (`MonumentFinderBridge`), runner (`MonumentSearchRunner`), on-demand biome check (`OceanCheck`) / 界面、JNI 桥接、搜索编排、按需群系检查（`OceanCheck`） |
+| `src/test/java/project/`                                                      | JNI smoke test (`MonumentNativeSmokeTest`) / JNI 冒烟测试                                                                                                                                     |
+| `tools/validate_afk.c`                                                        | Brute-force property validation for the AFK solvers / 求解器属性验证（暴力对拍）                                                                                                                       |
+| `tools/gen_pattern_table.c`, `monument_pattern_table.h`, `monument_pattern.c` | Pair/triple placement table: generator, generated data, lookup / 二连、三连摆位表：生成器、生成的数据、查表                                                                                                    |
+| `src/main/resources/messages_*.properties`                                    | UI i18n strings (zh_CN / en_US) / 界面国际化文案                                                                                                                                                 |
+| `monument_search.cpp` / `monument_search_core.c`                              | C++ search, cubiomes calls and the spawn-box biome list (`monument_list_biomes`) / C++ 搜索、cubiomes 调用，以及刷怪盒群系列举（`monument_list_biomes`）                                                   |
+| `jni/`                                                                        | JNI glue and CMake target `monumentFinderLibJ`                                                                                                                                            |
+| `cubiomes/`                                                                   | git submodule ([xpple/cubiomes](https://github.com/xpple/cubiomes))                                                                                                                       |
 
 ---
 
