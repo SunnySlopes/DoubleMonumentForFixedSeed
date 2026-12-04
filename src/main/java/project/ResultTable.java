@@ -46,22 +46,27 @@ final class ResultTable {
     static final int DUAL_AREA = 7;
     static final int AREA_MAX = 8;
     static final int GATE = 9;
-    static final int CELLS = 10;
+    /** The group's monuments ("x z" joined by "; "): carried for the on-demand biome list, never
+     *  shown in the panels nor offered to the exports. */
+    static final int MONUMENTS = 10;
+    static final int CELLS = 11;
 
-    /** Cell keys, also the i18n suffix of the header names ({@code col.<key>}). */
+    /** Cell keys, also the i18n suffix of the header names ({@code col.<key>}) of the cells
+     *  {@link #allColumns()} offers. */
     static final String[] KEYS = {
             "seed", "singlePoint", "singleArea", "ocean", "level", "d1", "d2", "dualArea",
-            "areaMax", "gate"
+            "areaMax", "gate", "monuments"
     };
 
     /** Display widths in monospace cells (a CJK glyph counts as two), used by the text export. */
-    private static final int[] WIDTHS = {21, 21, 16, 12, 10, 21, 21, 16, 16, 21};
+    private static final int[] WIDTHS = {21, 21, 16, 12, 10, 21, 21, 16, 16, 21, 85};
 
     /** Widest cell each column can ever hold; drives the table column widths. */
     private static final String[] SAMPLES = {
             "-9223372036854775808", "-30000000 -30000000", "13456", "frozen",
             "4", "-30000000 -30000000", "-30000000 -30000000", "13456", "13456",
-            "-3750000 -3750000"
+            "-3750000 -3750000",
+            "-30000000 -30000000; -30000000 -30000000; -30000000 -30000000; -30000000 -30000000"
     };
 
     /** Panel columns: the requested columns; the batch tab prefixes the seed. */
@@ -78,13 +83,123 @@ final class ResultTable {
         return batch ? PANEL_BATCH : PANEL_SINGLE;
     }
 
-    /** All cells in key order (the CSV selector offers these). */
+    /** All cells the CSV selector offers, in key order (the {@link #MONUMENTS} cell is not among them). */
     static int[] allColumns() {
-        int[] all = new int[CELLS];
-        for (int i = 0; i < CELLS; i++) {
+        int[] all = new int[MONUMENTS];
+        for (int i = 0; i < MONUMENTS; i++) {
             all[i] = i;
         }
         return all;
+    }
+
+    /**
+     * Text of the {@link #MONUMENTS} cell for the {@code count} monuments stored as x, z pairs
+     * in a flat result row from {@code base} ("-": none).
+     */
+    static String monumentsCell(int[] raw, int base, int count) {
+        int n = Math.max(0, Math.min(4, count));
+        if (raw == null || base < 0 || base + 2 * n > raw.length || n == 0) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder(16 * n);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append("; ");
+            }
+            sb.append(raw[base + 2 * i]).append(' ').append(raw[base + 2 * i + 1]);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The record's monuments as flat x, z pairs (2 per monument), or null when the record
+     * carries none (older records, or unparsable text).
+     */
+    static int[] monuments(String[] record) {
+        String text = record != null && record.length > MONUMENTS ? record[MONUMENTS] : null;
+        if (text == null || text.isBlank() || "-".equals(text.trim())) {
+            return null;
+        }
+        String[] points = text.trim().split(";");
+        int[] out = new int[2 * points.length];
+        int n = 0;
+        for (String point : points) {
+            int[] xz = OceanCheck.parseXz(point);
+            if (xz == null) {
+                return null;
+            }
+            out[2 * n] = xz[0];
+            out[2 * n + 1] = xz[1];
+            n++;
+        }
+        return n == 0 ? null : out;
+    }
+    /** Model column index of one record cell (-1 when the tab does not show it). */
+    static int modelColumn(int cellIndex, boolean batch) {
+        int[] cols = panelColumns(batch);
+        for (int i = 0; i < cols.length; i++) {
+            if (cols[i] == cellIndex) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Supplies the ocean label of a row on demand (the search ran without the biome check). */
+    @FunctionalInterface
+    interface OceanChecker {
+        String check(boolean batch, int modelRow);
+    }
+
+    /** Colour of the per-row check affordance. */
+    private static final java.awt.Color CHECK_GREEN = new java.awt.Color(0x1E, 0x8E, 0x3E);
+
+    private static final String PROP_OCEAN_CHECK = "oceanCheck";
+    private static final String PROP_OCEAN_LABEL = "oceanCheckLabel";
+
+    /**
+     * Turns a blank ocean cell into a per-row check: the cell is painted with {@code label} and a
+     * click fills in the biome type. Unchecked rows keep the blank cell so exports stay empty.
+     */
+    static void installOceanCheck(JTable table, boolean batch, String label, OceanChecker checker) {
+        table.putClientProperty(PROP_OCEAN_CHECK, checker);
+        table.putClientProperty(PROP_OCEAN_LABEL, label);
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                int row = table.rowAtPoint(e.getPoint());
+                int col = table.columnAtPoint(e.getPoint());
+                if (row < 0 || col < 0) {
+                    return;
+                }
+                int modelCol = table.convertColumnIndexToModel(col);
+                if (modelCol != modelColumn(OCEAN, batch)) {
+                    return;
+                }
+                Object current = table.getModel().getValueAt(row, modelCol);
+                if (current != null && !current.toString().isBlank()) {
+                    return; // already checked
+                }
+                String value = checker.check(batch, row);
+                if (value != null && !value.isBlank()) {
+                    table.getModel().setValueAt(value, row, modelCol);
+                }
+            }
+        });
+    }
+    /** Row indices whose ocean cell is still blank (the rows a check-all has to fill). */
+    static int[] blankOceanRows(ResultTableModel model, boolean batch) {
+        List<Integer> rows = new ArrayList<>();
+        for (int i = 0; i < model.rows().size(); i++) {
+            if (cell(model.rows().get(i), OCEAN).isBlank()) {
+                rows.add(i);
+            }
+        }
+        int[] out = new int[rows.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = rows.get(i);
+        }
+        return out;
     }
 
     /** Default CSV selection: the panel columns; the seed only in batch mode. */
@@ -124,7 +239,7 @@ final class ResultTable {
         table.setRowHeight(Math.max(20, table.getFontMetrics(font).getHeight() + 4));
         // left-align header and cells (the look-and-feel default centres headers and some L&Fs
         // right-align numbers, which would not line up with the values below them)
-        forceLeftAlignment(table);
+        forceLeftAlignment(table, batch);
         installCopyAction(table);
         applyColumnWidths(table, batch);
         return table;
@@ -276,12 +391,25 @@ final class ResultTable {
     }
 
     /** Wraps the look-and-feel renderers so every header/cell is leading-aligned. */
-    private static void forceLeftAlignment(JTable table) {
+    private static void forceLeftAlignment(JTable table, boolean batch) {
         TableCellRenderer cellRenderer = table.getDefaultRenderer(Object.class);
         table.setDefaultRenderer(Object.class, (tbl, value, selected, focused, row, col) -> {
-            Component c = cellRenderer.getTableCellRendererComponent(tbl, value, selected, focused, row, col);
+            String text = value == null ? "" : value.toString();
+            boolean offerCheck = tbl.getClientProperty(PROP_OCEAN_CHECK) != null
+                    && tbl.convertColumnIndexToModel(col) == modelColumn(OCEAN, batch)
+                    && text.isBlank();
+            Object shown = offerCheck ? tbl.getClientProperty(PROP_OCEAN_LABEL) : value;
+            Component c = cellRenderer.getTableCellRendererComponent(tbl, shown, selected, focused, row, col);
             if (c instanceof JLabel label) {
                 label.setHorizontalAlignment(SwingConstants.LEFT);
+                // the per-row check reads as an action: green and bold, plain text otherwise
+                if (offerCheck && !selected) {
+                    label.setForeground(CHECK_GREEN);
+                    label.setFont(label.getFont().deriveFont(Font.BOLD));
+                } else {
+                    label.setForeground(tbl.getForeground());
+                    label.setFont(tbl.getFont());
+                }
             }
             return c;
         });

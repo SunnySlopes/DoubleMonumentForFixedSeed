@@ -60,6 +60,7 @@ set(SOURCES
         project_MonumentFinderBridge.cpp
         ../monument_search.cpp
         ../monument_search_core.c
+        ../monument_pattern.c
 )
 
 add_library(monumentFinderLibJ SHARED ${SOURCES} ${JNI_GEN_HEADER})

@@ -18,10 +18,33 @@ public class MonumentSearchRunner {
     private static final long PROGRESS_POLL_MS = 100L;
 
     /**
-     * Maximum allowed region area, i.e. (maxX - minX) * (maxZ - minZ).
-     * Searches above this limit are rejected by the UI.
+     * Region area above which the UI asks the user to confirm the search, i.e.
+     * (maxX - minX) * (maxZ - minZ) compared with 58594 * 58594; equal does not count.
      */
-    public static final long MAX_SEARCH_REGION_AREA = 1024L * 1024L;
+    public static final long MAX_SEARCH_REGION_AREA = 58594L * 58594L;
+
+    /** The world border lies inside region +-58594; nothing generates beyond it. */
+    public static final long WORLD_REGION_EDGE = 58594L;
+
+    /** What the UI does with a region range: search, or ask first (and why). */
+    public enum SearchAreaVerdict { SEARCH, CONFIRM_LARGE, CONFIRM_OUTSIDE_WORLD }
+
+    /**
+     * Classifies a region range. One reaching past the world border is reported as such (the
+     * search then covers the part inside the world); otherwise an area above
+     * {@link #MAX_SEARCH_REGION_AREA} is asked about.
+     */
+    public static SearchAreaVerdict classifySearchArea(int minX, int maxX, int minZ, int maxZ) {
+        if (minX < -WORLD_REGION_EDGE || maxX > WORLD_REGION_EDGE
+                || minZ < -WORLD_REGION_EDGE || maxZ > WORLD_REGION_EDGE) {
+            return SearchAreaVerdict.CONFIRM_OUTSIDE_WORLD;
+        }
+        long width = (long) maxX - minX;
+        long height = (long) maxZ - minZ;
+        return width * height > MAX_SEARCH_REGION_AREA
+                ? SearchAreaVerdict.CONFIRM_LARGE
+                : SearchAreaVerdict.SEARCH;
+    }
 
     public record SearchParams(
             long seed,
@@ -45,6 +68,8 @@ public class MonumentSearchRunner {
     private volatile long pauseStartMs = 0;
     private final List<String> results = new ArrayList<>();
     private final Set<String> emittedResults = new HashSet<>();
+    /** Raw rows already handed to the formatter (they must not be formatted a second time). */
+    private final Set<String> formattedRows = new HashSet<>();
     private volatile Thread searchThread;
 
     public MonumentSearchRunner(int mc) {
@@ -244,6 +269,9 @@ public class MonumentSearchRunner {
         synchronized (emittedResults) {
             emittedResults.clear();
         }
+        synchronized (formattedRows) {
+            formattedRows.clear();
+        }
 
         try {
             MonumentFinderBridge.resetSearchState();
@@ -353,6 +381,14 @@ public class MonumentSearchRunner {
             return;
         }
         for (int i = 0; i + MonumentFinderBridge.PAIR_STRIDE <= raw.length; i += MonumentFinderBridge.PAIR_STRIDE) {
+            // Every poll hands back the whole queue again, and formatting a row classifies its
+            // ocean biome through JNI, so a row that was already formatted is skipped first.
+            String rowKey = rowKey(raw, i);
+            synchronized (formattedRows) {
+                if (!formattedRows.add(rowKey)) {
+                    continue;
+                }
+            }
             int x = raw[i];
             int z = raw[i + 1];
             int x2 = raw[i + 2];
@@ -368,8 +404,10 @@ public class MonumentSearchRunner {
             int areaMaxX = raw[i + 12];
             int areaMaxZ = raw[i + 13];
             boolean dual = raw[i + 14] != 0;
+            String monuments = ResultTable.monumentsCell(raw, i + MonumentFinderBridge.PAIR_MONUMENTS,
+                    count);
             String line = resultFormatter.format(x, z, x2, z2, sx, sz, count, area, singleArea,
-                    areaMax, areaMaxX, areaMaxZ, dx, dz, dual);
+                    areaMax, areaMaxX, areaMaxZ, dx, dz, dual, monuments);
             synchronized (emittedResults) {
                 if (!emittedResults.add(line)) {
                     continue;
@@ -382,6 +420,15 @@ public class MonumentSearchRunner {
                 resultCallback.accept(line);
             }
         }
+    }
+
+    /** Identity of one raw result row (all its ints), before any formatting. */
+    private static String rowKey(int[] raw, int i) {
+        StringBuilder key = new StringBuilder(96);
+        for (int k = 0; k < MonumentFinderBridge.PAIR_STRIDE; k++) {
+            key.append(raw[i + k]).append(',');
+        }
+        return key.toString();
     }
 
     private record CloseableScheduler(ScheduledExecutorService executor) implements AutoCloseable {

@@ -58,8 +58,8 @@ public final class MonumentNativeSmokeTest {
         }
         Set<String> seen = new HashSet<>();
         int dups = 0;
-        // CSV columns: x1,z1,x2,z2,area_dual,area_single,area_max,gate_x,gate_z,sx,sz,count,dx,dz,dual
-        System.out.println("x1,z1,x2,z2,area_dual,area_single,area_max,gate_x,gate_z,sx,sz,count,dx,dz,dual");
+        // CSV columns: x1,z1,x2,z2,area_dual,area_single,area_max,gate_x,gate_z,sx,sz,count,dx,dz,dual,monuments
+        System.out.println("x1,z1,x2,z2,area_dual,area_single,area_max,gate_x,gate_z,sx,sz,count,dx,dz,dual,monuments");
         for (int i = 0; i + MonumentFinderBridge.PAIR_STRIDE <= raw.length; i += MonumentFinderBridge.PAIR_STRIDE) {
             int x = raw[i];
             int z = raw[i + 1];
@@ -81,8 +81,9 @@ public final class MonumentNativeSmokeTest {
                 dups++;
                 System.out.println("DUPLICATE: " + x + "," + z + " count=" + count);
             }
-            System.out.printf(Locale.ROOT, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
-                    x, z, x2, z2, area, singleArea, areaMax, gateX, gateZ, sx, sz, count, dx, dz, dual);
+            System.out.printf(Locale.ROOT, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s%n",
+                    x, z, x2, z2, area, singleArea, areaMax, gateX, gateZ, sx, sz, count, dx, dz, dual,
+                    ResultTable.monumentsCell(raw, i + MonumentFinderBridge.PAIR_MONUMENTS, count));
         }
         System.out.println("hits=" + seen.size() + " duplicates=" + dups);
     }

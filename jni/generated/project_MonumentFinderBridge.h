@@ -24,7 +24,9 @@ extern "C" {
 #undef project_MonumentFinderBridge_MC_26_3
 #define project_MonumentFinderBridge_MC_26_3 35L
 #undef project_MonumentFinderBridge_PAIR_STRIDE
-#define project_MonumentFinderBridge_PAIR_STRIDE 15L
+#define project_MonumentFinderBridge_PAIR_STRIDE 23L
+#undef project_MonumentFinderBridge_PAIR_MONUMENTS
+#define project_MonumentFinderBridge_PAIR_MONUMENTS 15L
 #undef project_MonumentFinderBridge_SEARCH_SINGLE
 #define project_MonumentFinderBridge_SEARCH_SINGLE 1L
 #undef project_MonumentFinderBridge_SEARCH_DUAL
@@ -94,6 +96,14 @@ JNIEXPORT void JNICALL Java_project_MonumentFinderBridge_resetSearchState
  */
 JNIEXPORT jint JNICALL Java_project_MonumentFinderBridge_classifyOceanType
   (JNIEnv *, jclass, jlong, jint, jint, jint);
+
+/*
+ * Class:     project_MonumentFinderBridge
+ * Method:    listBiomes
+ * Signature: (JI[I[I)Ljava/lang/String;
+ */
+JNIEXPORT jstring JNICALL Java_project_MonumentFinderBridge_listBiomes
+  (JNIEnv *, jclass, jlong, jint, jintArray, jintArray);
 
 #ifdef __cplusplus
 }

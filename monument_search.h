@@ -39,6 +39,10 @@ struct PairHit {
     // overworld centre of the winning 257x257 footprint (portal / gate location, world coords)
     int areaMaxX = 0;
     int areaMaxZ = 0;
+    // positions of the group's monuments; the first `count` are valid. A monument's spawning
+    // box is the 58x58 block box around its position (it is not centred on any output point)
+    int mx[4] = {0, 0, 0, 0};
+    int mz[4] = {0, 0, 0, 0};
     // true when x2/z2 carry a distinct second dummy point (dual mode)
     bool dual = false;
 

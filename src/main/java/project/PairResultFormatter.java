@@ -26,9 +26,11 @@ public interface PairResultFormatter {
      * @param dx    pair: |dx| between the two monuments; group: bounding box width
      * @param dz    pair: |dz| between the two monuments; group: bounding box height
      * @param dual  true when x2/z2 carry a distinct second dummy point
+     * @param monuments the group's monuments as {@code "x z"} joined by {@code "; "} (see
+     *                  {@link ResultTable#monumentsCell}); "-" when there are none
      * @return one result record (see {@link ResultTable})
      */
     String format(int x, int z, int x2, int z2, int sx, int sz, int count, int area,
                   int singleArea, int areaMax, int areaMaxX, int areaMaxZ, int dx, int dz,
-                  boolean dual);
+                  boolean dual, String monuments);
 }

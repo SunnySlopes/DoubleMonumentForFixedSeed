@@ -4,6 +4,7 @@
 #include "cubiomes/biomenoise.h"
 #include "cubiomes/finders.h"
 #include "cubiomes/generator.h"
+#include "cubiomes/util.h"
 
 #include <limits.h>
 #include <math.h>
@@ -230,14 +231,90 @@ int monument_classify_ocean_type(
     return monument_classify_ocean_type_g(&g, mc, centerX, centerZ);
 }
 
+// getStructurePos returns the region chunk corner; the 58x58 box spans [pos-29, pos+28] (centre = pos, in-game verified 2026-08-28). Area is anchor-invariant but the reported AFK point is only correct with this anchor.
+#define AFK_BOX_LO(ax) (-(((ax) + 1) / 2))         // -29 for 58
+#define AFK_BOX_HI(ax) (AFK_BOX_LO(ax) + (ax) - 1) // +28 for 58
+
+// Distinct surface biomes of the spawning boxes of n monuments (the size x size block box
+// around each of them), as a comma separated list of cubiomes names. Sampled at the 1:4 biome
+// resolution the ocean classification uses; used by "list all biomes".
+int monument_list_biomes(
+    int mc,
+    uint64_t seed,
+    const int *xs,
+    const int *zs,
+    int n,
+    int size,
+    int step,
+    char *out,
+    int cap)
+{
+    if (!out || cap <= 1 || size <= 0 || step <= 0 || !xs || !zs || n < 1 || n > 4)
+        return -1;
+
+    MonumentGenerator g;
+    monument_init_generator(&g, mc, seed);
+
+    unsigned char seen[256];
+    memset(seen, 0, sizeof seen);
+    int ids[256];
+    int nIds = 0;
+    // Exactly the box the area scan uses: [pos - 29, pos + 28] for size 58. A closed -half..+half
+    // loop would span 59 blocks, one past the +28 edge of the spawn box.
+    for (int m = 0; m < n; m++) {
+        for (int dx = AFK_BOX_LO(size); dx <= AFK_BOX_HI(size); dx += step) {
+            for (int dz = AFK_BOX_LO(size); dz <= AFK_BOX_HI(size); dz += step) {
+                // scale 4 = 1:4, i.e. the coordinate is in blocks >> 2, y=63 is the water surface
+                int id = getBiomeAt(&g.gen, 4, (xs[m] + dx) >> 2, 63, (zs[m] + dz) >> 2);
+                if (id < 0 || id > 255 || seen[id])
+                    continue;
+                seen[id] = 1;
+                ids[nIds++] = id;
+            }
+        }
+    }
+
+    for (int i = 1; i < nIds; i++) { // insertion sort: ascending id keeps the text stable
+        int v = ids[i];
+        int j = i - 1;
+        while (j >= 0 && ids[j] > v) {
+            ids[j + 1] = ids[j];
+            j--;
+        }
+        ids[j + 1] = v;
+    }
+
+    int used = 0;
+    for (int i = 0; i < nIds; i++) {
+        const char *name = biome2str(mc, ids[i]);
+        if (!name || !*name)
+            continue;
+        const int len = (int) strlen(name);
+        const int need = (used ? 2 : 0) + len;
+        if (used + need >= cap)
+            break;
+        if (used) {
+            out[used++] = ',';
+            out[used++] = ' ';
+        }
+        memcpy(out + used, name, (size_t) len);
+        used += len;
+    }
+    out[used] = '\0';
+    return used;
+}
+
 // ==================== AFK coverage (multi-monument groups) ====================
 
 // AFK position attracts (keeps alive) every spawning block within euclidean distance 128 on the horizontal plane.
 static const double AFK_RSQ = 128.0 * 128.0;
-
-// getStructurePos returns the region chunk corner; the 58x58 box spans [pos-29, pos+28] (centre = pos, in-game verified 2026-08-28). Area is anchor-invariant but the reported AFK point is only correct with this anchor.
-#define AFK_BOX_LO(ax) (-(((ax) + 1) / 2))         // -29 for 58
-#define AFK_BOX_HI(ax) (AFK_BOX_LO(ax) + (ax) - 1) // +28 for 58
+// spawn-ring inner edge (AIO convention): blocks within 24 blocks of the AFK point do
+// not spawn and are NOT counted - every area figure is the 24 < d <= 128 ring count
+static const double AFK_INNER_RSQ = 24.0 * 24.0;
+#define DUAL_INNER_R 24
+// candidate-window pad: the ring optimum may sit just outside the group's box extents
+// (a dummy 25+ blocks out has a fully clear 24-inner disk), so windows are padded by this
+#define DUAL_WIN_PAD (DUAL_INNER_R + 1)
 
 typedef struct {
     const MonumentBlockPos *p;
@@ -246,6 +323,7 @@ typedef struct {
     int x0, z0, w, h;
     int ax, az;
     int best;
+    int bestX, bestZ; // first cell attaining the strict maximum (exact fallback)
     int sumn;
     int64_t sumx, sumz;
 } AfkMeta;
@@ -266,7 +344,8 @@ static int afk_blocks_in_range(
             for (int pz = 0; pz < az; pz++) {
                 double ddx = px + dx;
                 double ddz = pz + dz;
-                cnt += (ddx * ddx + ddz * ddz <= AFK_RSQ);
+                cnt += (ddx * ddx + ddz * ddz <= AFK_RSQ) &&
+                        (ddx * ddx + ddz * ddz > AFK_INNER_RSQ);
             }
         }
     }
@@ -301,6 +380,8 @@ static void afk_flood(AfkMeta *d, int sx, int sz)
         if (q >= d->best) {
             if (q > d->best) {
                 d->best = q;
+                d->bestX = d->x0 + x;
+                d->bestZ = d->z0 + z;
                 d->sumn = 1;
                 d->sumx = d->x0 + x;
                 d->sumz = d->z0 + z;
@@ -333,9 +414,13 @@ static void afk_coverage_exact(
     int *outCnt)
 {
     const int RMAX = 128;
+    const int RIN = 24;
     int rt[2 * RMAX + 1];
+    int rtIn[2 * RIN + 1];
     for (int dz = -RMAX; dz <= RMAX; dz++)
         rt[dz + RMAX] = (int) sqrt((double) RMAX * RMAX - (double) dz * dz);
+    for (int dz = -RIN; dz <= RIN; dz++)
+        rtIn[dz + RIN] = (int) sqrt((double) RIN * RIN - (double) dz * dz);
 
     int *cov = (int *) malloc(sizeof(int) * (size_t) w * (size_t) h);
     int *stack = (int *) malloc(sizeof(int) * (size_t) w * (size_t) h);
@@ -362,6 +447,16 @@ static void afk_coverage_exact(
                     int lo = px - R > bx ? px - R : bx;
                     int hi = px + R < bx1 ? px + R : bx1;
                     crow[px - x0] += hi - lo + 1;
+                    // spawn-ring inner edge: the 24-disk around the point does not spawn
+                    // (only rows within 24 of the point cross the inner disk)
+                    const int dIn = pz - rowz;
+                    if (dIn >= -RIN && dIn <= RIN) {
+                        int rIn = rtIn[dIn + RIN];
+                        int slo = px - rIn > bx ? px - rIn : bx;
+                        int shi = px + rIn < bx1 ? px + rIn : bx1;
+                        if (slo <= shi)
+                            crow[px - x0] -= shi - slo + 1;
+                    }
                 }
             }
         }
@@ -381,6 +476,11 @@ static void afk_coverage_exact(
         free(stack);
         return;
     }
+
+    // exact argmax cell, kept as the fallback for the tie-averaged centre: the average of a
+    // non-convex plateau can sit a ring outside it, covering fewer blocks than `best`
+    const int argX = x0 + bIdx % w;
+    const int argZ = z0 + bIdx / w;
 
     // average only the plateau of globally optimal cells connected to bIdx (disconnected maxima must not be merged into the same point)
     int64_t sumx = 0;
@@ -419,6 +519,10 @@ static void afk_coverage_exact(
 
     out->x = (int) lround((double) sumx / sumn);
     out->z = (int) lround((double) sumz / sumn);
+    if (afk_blocks_in_range(p, n, out->x, out->z, ax, az) < best) {
+        out->x = argX; // averaged centre drifted off the plateau: report an exact optimum cell
+        out->z = argZ;
+    }
     *outCnt = best;
 }
 
@@ -441,10 +545,10 @@ int monument_afk_coverage(
         if (p[i].x > maxX) maxX = p[i].x;
         if (p[i].z > maxZ) maxZ = p[i].z;
     }
-    minX += AFK_BOX_LO(ax);
-    minZ += AFK_BOX_LO(az);
-    maxX += AFK_BOX_HI(ax);
-    maxZ += AFK_BOX_HI(az);
+    minX += AFK_BOX_LO(ax) - DUAL_WIN_PAD;
+    minZ += AFK_BOX_LO(az) - DUAL_WIN_PAD;
+    maxX += AFK_BOX_HI(ax) + DUAL_WIN_PAD;
+    maxZ += AFK_BOX_HI(az) + DUAL_WIN_PAD;
     int w = maxX - minX + 1;
     int h = maxZ - minZ + 1;
 
@@ -459,7 +563,10 @@ int monument_afk_coverage(
     }
 
     // n >= 3: exact full-window scan; the plateau-limited flood fill below would miss optima separated from seeds by a dip
-    if (n >= 3) {
+    // n >= 1: the exact scan handles every size. (The old n<=2 flood shortcut assumed the
+    // box centre fully covers the box - true without the spawn-ring inner edge, false with
+    // it, since blocks within 24 of the point do not spawn.)
+    if (n >= 1) {
         afk_coverage_exact(p, n, minX, minZ, w, h, ax, az, &afk, &cnt);
         if (outX) *outX = afk.x;
         if (outZ) *outZ = afk.z;
@@ -510,6 +617,8 @@ int monument_afk_coverage(
             break;
 
         d.best = vmax;
+        d.bestX = dsp[jmax].x; // the seed cell attains vmax: exact fallback if no strict gain
+        d.bestZ = dsp[jmax].z;
         d.sumn = 0;
         d.sumx = 0;
         d.sumz = 0;
@@ -518,6 +627,10 @@ int monument_afk_coverage(
             cnt = d.best;
             afk.x = (int) lround((double) d.sumx / d.sumn);
             afk.z = (int) lround((double) d.sumz / d.sumn);
+            if (afk_blocks_in_range(p, n, afk.x, afk.z, ax, az) < cnt) {
+                afk.x = d.bestX; // averaged centre drifted off the plateau
+                afk.z = d.bestZ;
+            }
             if (cnt >= (n - 1) * ax * az)
                 break;
         }
@@ -545,11 +658,12 @@ int monument_afk_coverage(
 //   its exact union come from one coverage field built with a's disk subtracted.
 
 #define DUAL_DISK_R 128
+#define DUAL_INNER_R 24
 
-static void dual_rt_build(int *rt)
+static void dual_rt_build(int *rt, int R)
 {
-    for (int dz = -DUAL_DISK_R; dz <= DUAL_DISK_R; dz++)
-        rt[dz + DUAL_DISK_R] = (int) sqrt((double) DUAL_DISK_R * DUAL_DISK_R - (double) dz * dz);
+    for (int dz = -R; dz <= R; dz++)
+        rt[dz + R] = (int) sqrt((double) R * R - (double) dz * dz);
 }
 
 // Add one source span [lo,hi] on box row `rowz` into the candidate field: for every candidate
@@ -565,29 +679,30 @@ static void dual_field_add_span(
     int lo,
     int hi,
     int rowz,
-    const int *rt)
+    const int *rt,
+    int R)
 {
     const int L = hi - lo + 1;
-    int pzLo = rowz - DUAL_DISK_R > z0 ? rowz - DUAL_DISK_R : z0;
-    int pzHi = rowz + DUAL_DISK_R < z0 + h - 1 ? rowz + DUAL_DISK_R : z0 + h - 1;
+    int pzLo = rowz - R > z0 ? rowz - R : z0;
+    int pzHi = rowz + R < z0 + h - 1 ? rowz + R : z0 + h - 1;
 
     for (int pz = pzLo; pz <= pzHi; pz++) {
-        const int R = rt[pz - rowz + DUAL_DISK_R];
+        const int Rrow = rt[pz - rowz + R];
         int xlo = lo - R > x0 ? lo - R : x0;
         int xhi = hi + R < x0 + w - 1 ? hi + R : x0 + w - 1;
         if (xlo > xhi)
             continue;
 
         int *crow = field + (size_t) (pz - z0) * w;
-        const int p1 = lo + R;
-        const int p2 = hi - R;
+        const int p1 = lo + Rrow;
+        const int p2 = hi - Rrow;
         const int upEnd = p1 - 1 < p2 ? p1 - 1 : p2;
         const int downBeg = p1 > p2 + 1 ? p1 : p2 + 1;
-        const int plateau = p1 <= p2 ? 2 * R + 1 : L;
+        const int plateau = p1 <= p2 ? 2 * Rrow + 1 : L;
 
-        int xs = lo - R > xlo ? lo - R : xlo;
+        int xs = lo - Rrow > xlo ? lo - Rrow : xlo;
         int xe = upEnd < xhi ? upEnd : xhi;
-        int c = xs - (lo - R) + 1;
+        int c = xs - (lo - Rrow) + 1;
         for (int x = xs; x <= xe; x++, c++)
             crow[x - x0] += c;
 
@@ -597,8 +712,8 @@ static void dual_field_add_span(
             crow[x - x0] += plateau;
 
         xs = downBeg > xlo ? downBeg : xlo;
-        xe = hi + R < xhi ? hi + R : xhi;
-        c = hi + R - xs + 1;
+        xe = hi + Rrow < xhi ? hi + Rrow : xhi;
+        c = hi + Rrow - xs + 1;
         for (int x = xs; x <= xe; x++, c--)
             crow[x - x0] += c;
     }
@@ -619,7 +734,8 @@ static void dual_field_build(
     int exclZ,
     int hasExcl,
     int *field,
-    const int *rt)
+    const int *rt,
+    int R)
 {
     memset(field, 0, sizeof(int) * (size_t) w * (size_t) h);
 
@@ -633,15 +749,14 @@ static void dual_field_build(
             int hi = bx1;
             if (hasExcl) {
                 int dze = rowz - exclZ;
-                if (dze >= -DUAL_DISK_R && dze <= DUAL_DISK_R) {
-                    const int R = rt[dze + DUAL_DISK_R];
+                if (dze >= -R && dze <= R) {
                     const int elo = exclX - R;
                     const int ehi = exclX + R;
                     if (ehi >= lo) {
                         // right remainder [max(ehi+1,lo), hi]
                         const int s2 = ehi + 1 > lo ? ehi + 1 : lo;
                         if (s2 <= hi)
-                            dual_field_add_span(field, x0, z0, w, h, s2, hi, rowz, rt);
+                            dual_field_add_span(field, x0, z0, w, h, s2, hi, rowz, rt, R);
                         // left remainder [lo, min(hi, elo-1)]; empty when the exclusion covers
                         // the row start. NB: when the exclusion row lies entirely LEFT of the
                         // box row (ehi < lo) the whole row must be kept - clamping hi here
@@ -655,50 +770,9 @@ static void dual_field_build(
                     }
                 }
             }
-            dual_field_add_span(field, x0, z0, w, h, lo, hi, rowz, rt);
+            dual_field_add_span(field, x0, z0, w, h, lo, hi, rowz, rt, R);
         }
     }
-}
-
-// Argmax of the field over the candidate rectangle [rx0,rx1]x[rz0,rz1] (absolute inclusive
-// coords, clamped into the window). Returns the first maximum cell in row-major scan order - a
-// REAL cell whose field value equals the return, so coverage identities stay exact. (Plateau
-// averaging is deliberately NOT done here: the averaged centre can drift off the plateau and
-// then covers fewer blocks than the reported best.)
-static int dual_field_best(
-    const int *field,
-    int x0,
-    int z0,
-    int w,
-    int h,
-    int rx0,
-    int rz0,
-    int rx1,
-    int rz1,
-    int *outX,
-    int *outZ)
-{
-    const int xa0 = rx0 > x0 ? rx0 : x0;
-    const int xa1 = rx1 < x0 + w - 1 ? rx1 : x0 + w - 1;
-    const int za0 = rz0 > z0 ? rz0 : z0;
-    const int za1 = rz1 < z0 + h - 1 ? rz1 : z0 + h - 1;
-
-    int best = 0;
-    int bX = x0;
-    int bZ = z0;
-    for (int z = za0; z <= za1; z++) {
-        const int *row = field + (size_t) (z - z0) * w;
-        for (int x = xa0; x <= xa1; x++) {
-            if (row[x - x0] > best) {
-                best = row[x - x0];
-                bX = x;
-                bZ = z;
-            }
-        }
-    }
-    if (outX) *outX = bX;
-    if (outZ) *outZ = bZ;
-    return best;
 }
 
 // Exact union of two points (multiset count) plus the bounding box of the counted blocks
@@ -733,8 +807,12 @@ static void dual_cover_union_info(
             for (int pz = 0; pz < az; pz++) {
                 double ddz1 = (double) bz + pz - z1;
                 double ddz2 = (double) bz + pz - z2;
-                if ((ddx1 * ddx1 + ddz1 * ddz1 <= AFK_RSQ) ||
-                    (ddx2 * ddx2 + ddz2 * ddz2 <= AFK_RSQ)) {
+                double d1 = ddx1 * ddx1 + ddz1 * ddz1;
+                double d2 = ddx2 * ddx2 + ddz2 * ddz2;
+                // in the 128 keep-alive disk of EITHER dummy AND at least 24 blocks from
+                // BOTH dummies (the spawn-ring inner edge)
+                if ((d1 <= AFK_RSQ || d2 <= AFK_RSQ) &&
+                    (d1 > AFK_INNER_RSQ && d2 > AFK_INNER_RSQ)) {
                     cnt++;
                     int cx = bx + px;
                     int cz = bz + pz;
@@ -761,18 +839,13 @@ static int dual_cover_valid(const DualCoverInfo *ci)
     return ci->x1 - ci->x0 <= DUAL_SPAN_LIMIT && ci->z1 - ci->z0 <= DUAL_SPAN_LIMIT;
 }
 
-static int dual_isqrt_exact(int v)
-{
-    int r = (int) sqrt((double) v);
-    while (r * r > v) r--;
-    while ((r + 1) * (r + 1) <= v) r++;
-    return r;
-}
 
-// Exact span-validity of candidate partner q against the anchor's coverage bbox: computes the
-// exact bbox of q's own coverage with a closed form per box (a box contributes iff the clamped
-// distance to q is <= 128; its covered x-range is |x-qx| <= isqrt(128^2-dzmin^2) clamped to the
-// box, and symmetrically for z), then combines it with the anchor bbox.
+// Exact span-validity of candidate partner q against the anchor's coverage bbox: closed-form
+// per-box bbox of q's coverage (a box contributes iff the clamped distance to q is <= 128; its
+// covered x-range is |x-qx| <= isqrt(128^2-dzmin^2) clamped to the box, and symmetrically for
+// z), then combined with the anchor bbox. Under the ring semantics the counted bbox is the
+// SAME as the 128-coverage bbox (the annulus arcs sit at the row extremes, so any non-empty
+// row spans [qx-R, qx+R]), so this check stays exact.
 static int dual_valid_at(
     const MonumentBlockPos *p,
     int n,
@@ -796,13 +869,19 @@ static int dual_valid_at(
         if (dx * dx + dz * dz > R2)
             continue; // disk does not reach this box
 
-        int r = dual_isqrt_exact(R2 - dz * dz);
+        int v = R2 - dz * dz;
+        int r = (int) sqrt((double) v);
+        while (r * r > v) r--;
+        while ((r + 1) * (r + 1) <= v) r++;
         int lo = bx > qx - r ? bx : qx - r;
         int hi = bxi < qx + r ? bxi : qx + r;
         if (lo < covX0) covX0 = lo;
         if (hi > covX1) covX1 = hi;
 
-        r = dual_isqrt_exact(R2 - dx * dx);
+        v = R2 - dx * dx;
+        r = (int) sqrt((double) v);
+        while (r * r > v) r--;
+        while ((r + 1) * (r + 1) <= v) r++;
         lo = bz > qz - r ? bz : qz - r;
         hi = bzi < qz + r ? bzi : qz + r;
         if (lo < covZ0) covZ0 = lo;
@@ -863,6 +942,8 @@ typedef struct {
     int x0, z0, w, h;
     int *field;
     const int *rt;
+    int *fieldIn;   // 24-radius field: objective = field - fieldIn (the 24..128 ring count)
+    const int *rtIn;
     int cap;    // n * ax * az: full multiset coverage, upper bound for early exit
     int stopAt; // >0: stop as soon as the best found pair reaches this area (0 = exact optimum)
 } DualSolve;
@@ -888,29 +969,47 @@ static int dual_pick_partner(
     int *outX,
     int *outZ)
 {
+    // ring-aware increment: f128(q) - f24(q), both with the anchor's disk subtracted.
+    // Per-block state enumeration (using d24 subset d128) proves the difference equals the
+    // exact 24..128-ring increment of the union, so argmax stays globally exact.
     dual_field_build(s->p, s->n, s->x0, s->z0, s->w, s->h, s->ax, s->az,
-                     ax_, az_, 1, s->field, s->rt);
+                     ax_, az_, 1, s->field, s->rt, DUAL_DISK_R);
+    dual_field_build(s->p, s->n, s->x0, s->z0, s->w, s->h, s->ax, s->az,
+                     ax_, az_, 1, s->fieldIn, s->rtIn, DUAL_INNER_R);
     int rx0, rz0, rx1, rz1;
     dual_safe_rect(ca, s->x0, s->z0, s->w, s->h, &rx0, &rz0, &rx1, &rz1);
 
     int gx = ax_, gz = az_, gval = -1;
-    if (rx0 <= rx1 && rz0 <= rz1)
-        gval = dual_field_best(s->field, s->x0, s->z0, s->w, s->h,
-                               rx0, rz0, rx1, rz1, &gx, &gz);
+    if (rx0 <= rx1 && rz0 <= rz1) {
+        for (int pz = rz0; pz <= rz1; pz++) {
+            const int *r1 = s->field + (size_t) (pz - s->z0) * s->w;
+            const int *r2 = s->fieldIn + (size_t) (pz - s->z0) * s->w;
+            for (int px = rx0; px <= rx1; px++) {
+                int v = r1[px - s->x0] - r2[px - s->x0];
+                if (v > gval) {
+                    gval = v;
+                    gx = px;
+                    gz = pz;
+                }
+            }
+        }
+    }
 
     for (int pz = s->z0; pz < s->z0 + s->h; pz++) {
-        const int *row = s->field + (size_t) (pz - s->z0) * s->w;
+        const int *r1 = s->field + (size_t) (pz - s->z0) * s->w;
+        const int *r2 = s->fieldIn + (size_t) (pz - s->z0) * s->w;
         for (int px = s->x0; px < s->x0 + s->w; px++) {
-            int v = row[px - s->x0];
+            int v = r1[px - s->x0] - r2[px - s->x0];
             if (v <= gval)
                 continue;
             if (px >= rx0 && px <= rx1 && pz >= rz0 && pz <= rz1)
                 continue; // safe-rectangle cells are already covered by the argmax above
-            if (dual_valid_at(s->p, s->n, s->ax, s->az, ca, px, pz)) {
-                gval = v;
-                gx = px;
-                gz = pz;
-            }
+            // exact span validity (cheap closed form; see dual_valid_at note)
+            if (!dual_valid_at(s->p, s->n, s->ax, s->az, ca, px, pz))
+                continue;
+            gval = v;
+            gx = px;
+            gz = pz;
         }
     }
 
@@ -984,8 +1083,9 @@ static int dual_refine(DualSolve *s, int *inOutXa, int *inOutZa, int *inOutXb, i
 // resolve to the same two single-point optima, and refining the identical start twice is pure
 // waste (the refine is deterministic). The pair is compared ORDERED on purpose: the refine is
 // Gauss-Seidel ("optimize b | a" first), so (a,b) and (b,a) are different trajectories and both
-// must run.
-#define DUAL_MAX_STARTS 10
+// must run. Capacity: the single-optimum start plus both roles of every bipartition of four
+// monuments (1 + 7 * 2).
+#define DUAL_MAX_STARTS 16
 
 static int dual_start_seen(int (*tried)[4], int *nTried, int xa, int za, int xb, int zb)
 {
@@ -1030,10 +1130,10 @@ static int dual_solve(
         if (p[i].x > maxX) maxX = p[i].x;
         if (p[i].z > maxZ) maxZ = p[i].z;
     }
-    minX += AFK_BOX_LO(ax);
-    minZ += AFK_BOX_LO(az);
-    maxX += AFK_BOX_HI(ax);
-    maxZ += AFK_BOX_HI(az);
+    minX += AFK_BOX_LO(ax) - DUAL_WIN_PAD;
+    minZ += AFK_BOX_LO(az) - DUAL_WIN_PAD;
+    maxX += AFK_BOX_HI(ax) + DUAL_WIN_PAD;
+    maxZ += AFK_BOX_HI(az) + DUAL_WIN_PAD;
     int w = maxX - minX + 1;
     int h = maxZ - minZ + 1;
 
@@ -1054,10 +1154,15 @@ static int dual_solve(
     // Clamping any outside candidate towards the window never decreases its coverage, so both
     // points of an optimal pair lie inside this window.
     int rt[2 * DUAL_DISK_R + 1];
-    dual_rt_build(rt);
+    int rtIn[2 * DUAL_INNER_R + 1];
+    dual_rt_build(rt, DUAL_DISK_R);
+    dual_rt_build(rtIn, DUAL_INNER_R);
 
     int *field = (int *) malloc(sizeof(int) * (size_t) w * (size_t) h);
-    if (!field) {
+    int *fieldIn = (int *) malloc(sizeof(int) * (size_t) w * (size_t) h);
+    if (!field || !fieldIn) {
+        free(field);
+        free(fieldIn);
         if (outX1) *outX1 = cx;
         if (outZ1) *outZ1 = cz;
         if (outX2) *outX2 = cx;
@@ -1079,16 +1184,34 @@ static int dual_solve(
     s.h = h;
     s.field = field;
     s.rt = rt;
+    s.fieldIn = fieldIn;
+    s.rtIn = rtIn;
     s.cap = n * ax * az;
     s.stopAt = stopAt;
 
     // single-point optimum (also the reported single reference area); a single 128-disk is
     // always span-valid, so no rectangle restriction applies here. The returned cell attains
     // the returned value exactly.
-    dual_field_build(p, n, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt);
-    int sx, sz;
-    int singleArea = dual_field_best(field, minX, minZ, w, h,
-                                     minX, minZ, minX + w - 1, minZ + h - 1, &sx, &sz);
+    // ring-aware single optimum: argmax of (cov128 - cov24) over the full window - the
+    // per-block decomposition proves the difference equals the 24..128 ring count exactly
+    dual_field_build(p, n, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt, DUAL_DISK_R);
+    dual_field_build(p, n, minX, minZ, w, h, ax, az, 0, 0, 0, fieldIn, rtIn, DUAL_INNER_R);
+    int sx = minX, sz = minZ;
+    int bestDiff = -1;
+    int singleArea = 0;
+    for (int pz = minZ; pz < minZ + h; pz++) {
+        const int *r1 = field + (size_t) (pz - minZ) * w;
+        const int *r2 = fieldIn + (size_t) (pz - minZ) * w;
+        for (int px = minX; px < minX + w; px++) {
+            int d = r1[px - minX] - r2[px - minX];
+            if (d > bestDiff) {
+                bestDiff = d;
+                sx = px;
+                sz = pz;
+                singleArea = d;
+            }
+        }
+    }
     if (outSingleArea) *outSingleArea = singleArea;
     if (outSingleX) *outSingleX = sx;
     if (outSingleZ) *outSingleZ = sz;
@@ -1097,6 +1220,7 @@ static int dual_solve(
     // single optimum, so there is nothing left to search.
     if (stopAt > 0 && singleArea >= stopAt) {
         free(field);
+        free(fieldIn);
         if (outX1) *outX1 = sx;
         if (outZ1) *outZ1 = sz;
         if (outX2) *outX2 = sx;
@@ -1139,28 +1263,53 @@ static int dual_solve(
                 pb[nb++] = p[i];
         }
 
-        int xa, za, xb, zb;
-        dual_field_build(pa, na, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt);
-        dual_field_best(field, minX, minZ, w, h,
-                        minX, minZ, minX + w - 1, minZ + h - 1, &xa, &za);
-        dual_field_build(pb, nb, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt);
-        dual_field_best(field, minX, minZ, w, h,
-                        minX, minZ, minX + w - 1, minZ + h - 1, &xb, &zb);
+        int xa = minX, za = minZ, xb = maxX, zb = maxZ;
+        dual_field_build(pa, na, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt, DUAL_DISK_R);
+        dual_field_build(pa, na, minX, minZ, w, h, ax, az, 0, 0, 0, fieldIn, rtIn, DUAL_INNER_R);
+        int bestA = -1;
+        for (int pz = minZ; pz < minZ + h; pz++) {
+            const int *r1 = field + (size_t) (pz - minZ) * w;
+            const int *r2 = fieldIn + (size_t) (pz - minZ) * w;
+            for (int px = minX; px < minX + w; px++) {
+                int d = r1[px - minX] - r2[px - minX];
+                if (d > bestA) { bestA = d; xa = px; za = pz; }
+            }
+        }
+        dual_field_build(pb, nb, minX, minZ, w, h, ax, az, 0, 0, 0, field, rt, DUAL_DISK_R);
+        dual_field_build(pb, nb, minX, minZ, w, h, ax, az, 0, 0, 0, fieldIn, rtIn, DUAL_INNER_R);
+        int bestB = -1;
+        for (int pz = minZ; pz < minZ + h; pz++) {
+            const int *r1 = field + (size_t) (pz - minZ) * w;
+            const int *r2 = fieldIn + (size_t) (pz - minZ) * w;
+            for (int px = minX; px < minX + w; px++) {
+                int d = r1[px - minX] - r2[px - minX];
+                if (d > bestB) { bestB = d; xb = px; zb = pz; }
+            }
+        }
 
-        if (dual_start_seen(tried, &nTried, xa, za, xb, zb))
-            continue; // identical start already refined to its fixed point
-
-        int v = dual_refine(&s, &xa, &za, &xb, &zb);
-        if (v > best) {
-            best = v;
-            bx1 = xa;
-            bz1 = za;
-            bx2 = xb;
-            bz2 = zb;
+        // The alternating refine is not symmetric in its two points, so which side begins as
+        // dummy 1 matters, and the mask comparison above fixes the roles by member INDEX:
+        // refining one role only would make the result depend on the order the monuments are
+        // passed in. Both roles are refined from the same pair of single optima.
+        const int sx1 = xa, sz1 = za, sx2 = xb, sz2 = zb;
+        for (int swap = 0; swap < 2 && !dual_done(&s, best); swap++) {
+            int ux = swap ? sx2 : sx1, uz = swap ? sz2 : sz1;
+            int vx = swap ? sx1 : sx2, vz = swap ? sz1 : sz2;
+            if (dual_start_seen(tried, &nTried, ux, uz, vx, vz))
+                continue; // identical start already refined to its fixed point
+            const int v = dual_refine(&s, &ux, &uz, &vx, &vz);
+            if (v > best) {
+                best = v;
+                bx1 = ux;
+                bz1 = uz;
+                bx2 = vx;
+                bz2 = vz;
+            }
         }
     }
 
     free(field);
+    free(fieldIn);
 
     // report the honest union of the returned points; degrade to the single optimum if the pair
     // somehow violates the span limit or fails to beat it (defensive - partners are only ever
@@ -1245,7 +1394,7 @@ int monument_group_max_area(
     int *outX,
     int *outZ)
 {
-    if (!p || n < 1 || n > 4 || ax <= 0 || az <= 0)
+    if (!p || n < 1 || n > 16 || ax <= 0 || az <= 0)
         return 0;
 
     int minX = INT_MAX, minZ = INT_MAX, maxX = INT_MIN, maxZ = INT_MIN;
@@ -1264,7 +1413,7 @@ int monument_group_max_area(
     const int total = n * ax * az;
     const int win = DUAL_SPAN_LIMIT + 1; // 257 columns: max-min <= 256
 
-    // the whole group already fits one footprint: centre a 257x257 window on its bbox
+    // the whole content already fits one footprint: centre a 257x257 window on its bbox
     if (w <= win && h <= win) {
         const int winMinX = minX - (win - w) / 2;
         const int winMinZ = minZ - (win - h) / 2;
@@ -1272,63 +1421,170 @@ int monument_group_max_area(
         return total;
     }
 
-    int *grid = (int *) calloc((size_t) w * (size_t) h, sizeof(int));
-    if (!grid)
-        return 0; // unknown (callers treat 0 as "no information")
-
+    // Exact closed-form evaluation over breakpoint windows. Per axis the window count only
+    // changes when the window edge crosses a box edge, i.e. at t = lx_i (left edge flush
+    // with a box's left edge) or t = rx_i (a box leaves as the window's left edge passes its
+    // right edge), plus t = lx_i - win (a box enters on the right). Every maximal constant
+    // interval starts at such a breakpoint, so evaluating the (2n+1)-squared candidate
+    // windows - breakpoints plus the content-centring placement for the fitting axis -
+    // attains the maximum without building any grid. Each candidate is scored in closed
+    // form: sum of per-box rectangle overlaps with the window.
+    int tcand[4 * 16 + 2];
+    int ucand[4 * 16 + 2];
+    int ntc = 0, nuc = 0;
     for (int i = 0; i < n; i++) {
-        const int bx = p[i].x + AFK_BOX_LO(ax) - minX;
-        const int bz = p[i].z + AFK_BOX_LO(az) - minZ;
-        for (int dz = 0; dz < az; dz++) {
-            int *row = grid + (size_t) (bz + dz) * (size_t) w;
-            for (int dx = 0; dx < ax; dx++)
-                row[bx + dx]++;
+        const int lx = p[i].x + AFK_BOX_LO(ax);
+        const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+        const int lz = p[i].z + AFK_BOX_LO(az);
+        const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+        // per-box width breakpoints: the overlap width of box i changes slope exactly here,
+        // and the piecewise-linear count attains its max at such a breakpoint
+        tcand[ntc++] = lx;
+        tcand[ntc++] = rx;
+        tcand[ntc++] = lx - win; // window's right edge first touching the box's left column
+        tcand[ntc++] = rx - win; // window's left edge first passing the box's right column
+        ucand[nuc++] = lz;
+        ucand[nuc++] = rz;
+        ucand[nuc++] = lz - win;
+        ucand[nuc++] = rz - win;
+    }
+    // content-centring placement: dominant when the axis fits inside the window, harmless otherwise
+    tcand[ntc++] = minX - (win - w) / 2;
+    ucand[nuc++] = minZ - (win - h) / 2;
+
+    long long best = -1;
+    int bestT = 0, bestU = 0;
+    for (int a = 0; a < ntc; a++) {
+        const int t0 = tcand[a];
+        const int t1 = t0 + win; // exclusive
+        for (int b = 0; b < nuc; b++) {
+            const int u0 = ucand[b];
+            const int u1 = u0 + win;
+            long long sum = 0;
+            for (int i = 0; i < n; i++) {
+                const int lx = p[i].x + AFK_BOX_LO(ax);
+                const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+                int ox = (rx < t1 ? rx : t1) - (lx > t0 ? lx : t0);
+                if (ox <= 0)
+                    continue;
+                const int lz = p[i].z + AFK_BOX_LO(az);
+                const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+                int oz = (rz < u1 ? rz : u1) - (lz > u0 ? lz : u0);
+                if (oz <= 0)
+                    continue;
+                sum += (long long) ox * oz;
+            }
+            if (sum > best) {
+                best = sum;
+                bestT = t0;
+                bestU = u0;
+            }
         }
     }
 
-    // 2D prefix sums in place (rows first, then columns)
-    for (int z = 0; z < h; z++) {
-        int *row = grid + (size_t) z * (size_t) w;
-        for (int x = 1; x < w; x++)
-            row[x] += row[x - 1];
-    }
-    for (int z = 1; z < h; z++) {
-        int *row = grid + (size_t) z * (size_t) w;
-        const int *prev = grid + (size_t) (z - 1) * (size_t) w;
-        for (int x = 0; x < w; x++)
-            row[x] += prev[x];
+    group_window_center(bestT, bestU, win, win, outX, outZ);
+    return (int) best;
+}
+
+// Largest number of monument boxes any one 257x257 footprint window can touch (box-window
+// intersection per axis, evaluated over the same breakpoint candidates as the ceiling).
+// Sound cheap bound for the gate ceiling: ceiling <= count * ax * az.
+int monument_window_box_count(const MonumentBlockPos *p, int n, int ax, int az)
+{
+    if (!p || n < 1 || n > 16 || ax <= 0 || az <= 0)
+        return 0;
+
+    const int win = DUAL_SPAN_LIMIT + 1;
+    int tcand[5 * 16 + 2];
+    int ucand[5 * 16 + 2];
+    int ntc = 0, nuc = 0;
+    for (int i = 0; i < n; i++) {
+        const int lx = p[i].x + AFK_BOX_LO(ax);
+        const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+        const int lz = p[i].z + AFK_BOX_LO(az);
+        const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+        // width breakpoints (slope changes) plus entry-jump points: the touched count is
+        // piecewise CONSTANT and a box's indicator switches on at lx - win + 1, one past the
+        // width kink. The maximal-count interval's left endpoint is the latest-entering box's
+        // lx - win + 1, so that point must be a candidate itself.
+        tcand[ntc++] = lx;
+        tcand[ntc++] = rx;
+        tcand[ntc++] = lx - win; // window's right edge first touching the box's left column
+        tcand[ntc++] = rx - win; // window's left edge first passing the box's right column
+        tcand[ntc++] = lx - win + 1;
+        ucand[nuc++] = lz;
+        ucand[nuc++] = rz;
+        ucand[nuc++] = lz - win;
+        ucand[nuc++] = rz - win;
+        ucand[nuc++] = lz - win + 1;
     }
 
-    const int wWin = w < win ? w : win;
-    const int hWin = h < win ? h : win;
     int best = 0;
-    int bestX0 = 0, bestZ0 = 0;
-    for (int z0 = 0; z0 + hWin <= h; z0++) {
-        const int *row1 = grid + (size_t) (z0 + hWin - 1) * (size_t) w;
-        const int *row0 = z0 > 0 ? grid + (size_t) (z0 - 1) * (size_t) w : NULL;
-        for (int x0 = 0; x0 + wWin <= w; x0++) {
-            const int x1 = x0 + wWin - 1;
-            int s = row1[x1];
-            if (x0 > 0)
-                s -= row1[x0 - 1];
-            if (row0) {
-                s -= row0[x1];
-                if (x0 > 0)
-                    s += row0[x0 - 1];
+    for (int a = 0; a < ntc; a++) {
+        const int t0 = tcand[a];
+        const int t1 = t0 + win;
+        for (int b = 0; b < nuc; b++) {
+            const int u0 = ucand[b];
+            const int u1 = u0 + win;
+            int cnt = 0;
+            for (int i = 0; i < n; i++) {
+                const int lx = p[i].x + AFK_BOX_LO(ax);
+                const int rx = p[i].x + AFK_BOX_HI(ax) + 1;
+                if ((rx < t1 ? rx : t1) - (lx > t0 ? lx : t0) <= 0)
+                    continue;
+                const int lz = p[i].z + AFK_BOX_LO(az);
+                const int rz = p[i].z + AFK_BOX_HI(az) + 1;
+                if ((rz < u1 ? rz : u1) - (lz > u0 ? lz : u0) > 0)
+                    cnt++;
             }
-            if (s > best) {
-                best = s;
-                bestX0 = x0;
-                bestZ0 = z0;
-            }
+            if (cnt > best)
+                best = cnt;
         }
     }
-
-    free(grid);
-
-    // centre of the winning 257x257 footprint
-    group_window_center(minX + bestX0, minZ + bestZ0, wWin, hWin, outX, outZ);
     return best;
+}
+
+// Cheap upper bound for the ceiling, used to prefilter gate-threshold searches without running
+// the sliding window. Per axis, the largest overlap a 257-wide window CONTAINING the anchor box
+// can have with another box whose centre-line distance is d: the whole box when d <= 256-ax,
+// otherwise the residual columns (window pushed as far towards the other box as containment
+// allows), clamped at 0. X- and Z-windows are chosen independently, and for two boxes the
+// "contain the anchor" combination dominates every other window placement because
+// (fullX - ox) * (fullZ - oz) >= 0 - so G2 = ax*az + ox*oz is the exact two-box ceiling, and
+// for any window W: sum_i f_i(W) <= min_j sum_{i!=j} G2(dist_ij) - (n-2) f_j(W) <= the min-j sum.
+int monument_group_upper_bound(const MonumentBlockPos *p, int n, int ax, int az)
+{
+    if (!p || n < 1 || ax <= 0 || az <= 0)
+        return 0;
+
+    const int win = DUAL_SPAN_LIMIT + 1; // 257 columns: max-min <= 256
+    const int fullX = ax < win ? ax : win;
+    const int fullZ = az < win ? az : win;
+    const int limX = win - ax > 0 ? win - ax : 0; // distances up to this still allow full overlap
+    const int limZ = win - az > 0 ? win - az : 0;
+
+    long long best = -1;
+    for (int j = 0; j < n; j++) { // anchor box
+        long long sum = 0;
+        int have = 0;
+        for (int i = 0; i < n; i++) {
+            if (i == j)
+                continue;
+            const long long dx = p[i].x > p[j].x ? p[i].x - p[j].x : p[j].x - p[i].x;
+            const long long dz = p[i].z > p[j].z ? p[i].z - p[j].z : p[j].z - p[i].z;
+            const int ox = dx <= limX ? fullX : (dx < win ? win - (int) dx : 0);
+            const int oz = dz <= limZ ? fullZ : (dz < win ? win - (int) dz : 0);
+            sum += (long long) fullX * fullZ + (long long) ox * oz;
+            have = 1;
+        }
+        if (have && (best < 0 || sum < best))
+            best = sum;
+    }
+
+    const long long trivial = (long long) n * ax * az;
+    if (best < 0 || trivial < best)
+        best = trivial;
+    return (int) best;
 }
 
 // ==================== pairwise joint-coverage upper bound table ====================

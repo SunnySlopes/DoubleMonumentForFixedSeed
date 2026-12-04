@@ -51,6 +51,12 @@ public:
         return results_.empty();
     }
 
+    size_t size() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return results_.size();
+    }
+
     std::vector<T> peekAll() const
     {
         std::lock_guard<std::mutex> lock(mutex_);

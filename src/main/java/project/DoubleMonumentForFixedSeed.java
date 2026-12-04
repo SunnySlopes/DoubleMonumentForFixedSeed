@@ -41,6 +41,9 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private static final int DEFAULT_MIN_GROUP_AREA = 2 * 58 * 58;
     /** Manual threshold bounds: lower = optimal 2-pair area, upper = theoretical 4-pair max */
     private static final int MIN_GROUP_AREA_MIN = 2 * 58 * 58;
+    // 4 full boxes is a hard ceiling for every area basis: structure spacing puts at most one
+    // monument per 512-block region and any 257x257 footprint can only touch monuments from a
+    // 2x2 region block, so no configuration exceeds 4*58*58
     private static final int MIN_GROUP_AREA_MAX = 4 * 58 * 58 - 1;
 
     private JTabbedPane tabbedPane;
@@ -93,6 +96,9 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JPanel batchModePanel;
     private JCheckBox searchMinAreaCheckBox;
     private JComboBox<String> searchAreaTypeComboBox;
+    /** Search-mode bit of each dropdown item (rebuilt with the item list). */
+    private int[] searchAreaTypeModes = new int[0];
+    private int[] batchAreaTypeModes = new int[0];
     private JCheckBox searchSingleModeCheckBox;
     private JCheckBox searchDualModeCheckBox;
     private JCheckBox searchGateModeCheckBox;
@@ -113,7 +119,10 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JButton searchPauseButton;
     private JButton searchStopButton;
     private JButton searchResetButton;
+    private JLabel searchAfkHintLabel;
     private JButton searchExportButton;
+    private JButton searchCheckAllButton;
+    private JButton searchListBiomesButton;
     private JButton searchCsvButton;
     private JButton searchSortButton;
     private JProgressBar searchProgressBar;
@@ -160,7 +169,10 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JButton batchPauseButton;
     private JButton batchStopButton;
     private JButton batchResetButton;
+    private JLabel batchAfkHintLabel;
     private JButton batchExportFullButton;
+    private JButton batchCheckAllButton;
+    private JButton batchListBiomesButton;
     private JButton batchExportSeedsButton;
     private JButton batchCsvButton;
     private JButton batchSortButton;
@@ -238,12 +250,21 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     /** Which computed area the threshold is compared against (0 single, 1 dual, 2 gate). */
     private int selectedFilterMode() {
-        JComboBox<String> combo = isBatchSearchRunning ? batchAreaTypeComboBox : searchAreaTypeComboBox;
-        if (combo == null) {
-            return 0;
+        boolean batch = isBatchSearchRunning;
+        // A search needs a basis. With the area filter on and the dropdown empty (its area was
+        // unchecked), the first enabled area is used - and shown, so the threshold is not
+        // compared against something the window does not display.
+        if (isMinAreaEnabled()) {
+            ensureAreaTypeSelected(batch);
         }
-        int idx = combo.getSelectedIndex();
-        return idx < 0 ? 0 : Math.min(idx, 2);
+        int mode = selectedAreaTypeMode(batch);
+        if (mode < 0) {
+            // empty dropdown: fall back to the first enabled area so the search still has a basis
+            int[] modes = checkedModes(isBatchSearchRunning);
+            mode = modes.length > 0 ? modes[0] : MonumentFinderBridge.SEARCH_SINGLE;
+        }
+        return mode == MonumentFinderBridge.SEARCH_DUAL ? 1
+                : mode == MonumentFinderBridge.SEARCH_GATE ? 2 : 0;
     }
 
     private static int modesOf(JCheckBox single, JCheckBox dual, JCheckBox gate) {
@@ -267,28 +288,139 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
     }
 
+    /** Label of one area type (mode = the search-mode bit). */
+    private String areaTypeLabel(int mode) {
+        return getString(mode == MonumentFinderBridge.SEARCH_DUAL ? "area.dual"
+                : mode == MonumentFinderBridge.SEARCH_GATE ? "area.gate" : "area.single");
+    }
+
+    /** Enabled search modes in the fixed single / dual / gate order. */
+    private int[] checkedModes(boolean batch) {
+        int modes = batch
+                ? modesOf(batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox)
+                : modesOf(searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox);
+        int[] out = new int[Integer.bitCount(modes)];
+        int k = 0;
+        for (int bit : new int[]{MonumentFinderBridge.SEARCH_SINGLE, MonumentFinderBridge.SEARCH_DUAL,
+                MonumentFinderBridge.SEARCH_GATE}) {
+            if ((modes & bit) != 0) {
+                out[k++] = bit;
+            }
+        }
+        return out;
+    }
+
+    /** Area type currently selected in the dropdown (-1 when it is empty). */
+    private int selectedAreaTypeMode(boolean batch) {
+        return selectedModeOf(batch ? batchAreaTypeComboBox : searchAreaTypeComboBox,
+                batch ? batchAreaTypeModes : searchAreaTypeModes);
+    }
+
+    /** Selects the first offered area when the dropdown has items but no selection. */
+    private void ensureAreaTypeSelected(boolean batch) {
+        JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
+        if (combo != null && combo.getItemCount() > 0 && combo.getSelectedIndex() < 0) {
+            combo.setSelectedIndex(0);
+        }
+    }
+
+    /** Enabled modes of the three switches, in single / dual / gate order (pure, testable). */
+    static int[] checkedModesOf(JCheckBox single, JCheckBox dual, JCheckBox gate) {
+        int modes = 0;
+        if (single != null && single.isSelected()) modes |= MonumentFinderBridge.SEARCH_SINGLE;
+        if (dual != null && dual.isSelected()) modes |= MonumentFinderBridge.SEARCH_DUAL;
+        if (gate != null && gate.isSelected()) modes |= MonumentFinderBridge.SEARCH_GATE;
+        int[] out = new int[Integer.bitCount(modes)];
+        int k = 0;
+        for (int bit : new int[]{MonumentFinderBridge.SEARCH_SINGLE, MonumentFinderBridge.SEARCH_DUAL,
+                MonumentFinderBridge.SEARCH_GATE}) {
+            if ((modes & bit) != 0) out[k++] = bit;
+        }
+        return out;
+    }
+
+    /** Mode of the selected dropdown item (-1 when nothing is selected). */
+    static int selectedModeOf(JComboBox<String> combo, int[] modes) {
+        if (combo == null || modes == null) return -1;
+        int idx = combo.getSelectedIndex();
+        return idx >= 0 && idx < modes.length ? modes[idx] : -1;
+    }
+
     /**
-     * The area-type dropdown only has a meaning with exactly one mode enabled: it then mirrors
-     * that mode. With several modes enabled the dropdown is greyed out (the shared threshold is
-     * compared against each enabled mode's own area).
+     * Rebuilds the dropdown items from {@code modes} and restores the previous selection when it
+     * is still offered (otherwise the selection stays empty). Pure helper so the linkage can be
+     * tested without a window.
      */
-    private void syncAreaTypeWithMode(boolean batch, int modes) {
+    static void rebuildComboItems(JComboBox<String> combo, int[] modes,
+                                  java.util.function.IntFunction<String> label, int keepMode) {
+        if (combo == null) return;
+        combo.removeAllItems();
+        for (int mode : modes) combo.addItem(label.apply(mode));
+        if (keepMode < 0) {
+            // nothing was selected before: default to the first enabled area
+            if (combo.getItemCount() > 0) combo.setSelectedIndex(0);
+            return;
+        }
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == keepMode) {
+                combo.setSelectedIndex(i);
+                return;
+            }
+        }
+        // the previously selected area was unchecked: leave the selection empty
+        combo.setSelectedIndex(-1);
+    }
+
+    /**
+     * Rebuilds the area-type dropdown from the search-mode switches: only enabled areas are
+     * offered (an area has to be computed before it can serve as the threshold basis),
+     * unchecking an area removes it - an empty selection stays empty - and the dropdown never
+     * toggles the switches back.
+     */
+    private void syncAreaTypeCombo(boolean batch) {
         JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
         if (combo == null) {
             return;
         }
-        boolean oneMode = Integer.bitCount(modes) == 1;
-        if (oneMode) {
-            int idx = modes == MonumentFinderBridge.SEARCH_SINGLE ? 0
-                    : modes == MonumentFinderBridge.SEARCH_DUAL ? 1 : 2;
-            if (combo.getSelectedIndex() != idx) {
-                combo.setSelectedIndex(idx);
-            }
+        int keep = selectedAreaTypeMode(batch);
+        int[] modes = checkedModes(batch);
+        if (batch) {
+            batchAreaTypeModes = modes;
+        } else {
+            searchAreaTypeModes = modes;
         }
+        rebuildComboItems(combo, modes, this::areaTypeLabel, keep);
         boolean areaOn = batch
                 ? batchMinAreaCheckBox != null && batchMinAreaCheckBox.isSelected()
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
-        combo.setEnabled(oneMode && areaOn);
+        combo.setEnabled(areaOn && modes.length > 0);
+    }
+
+    /** Restores the saved threshold basis (the mode switches are restored first). */
+    private void getFilterMode(java.util.prefs.Preferences p, String key, boolean batch) {
+        int mode = p.getInt(key, -1);
+        syncAreaTypeCombo(batch);
+        if (mode < 0) {
+            return;
+        }
+        int[] modes = batch ? batchAreaTypeModes : searchAreaTypeModes;
+        JComboBox<String> combo = batch ? batchAreaTypeComboBox : searchAreaTypeComboBox;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == mode) {
+                combo.setSelectedIndex(i);
+                return;
+            }
+        }
+    }
+
+    /** Saves the threshold basis, or drops the stored one while the dropdown has no selection. */
+    private void putFilterMode(java.util.prefs.Preferences p, String key, boolean batch) {
+        int mode = selectedAreaTypeMode(batch);
+        if (mode >= 0) {
+            p.putInt(key, mode);
+        } else {
+            p.remove(key);
+        }
     }
 
     /** Field + dropdown follow the area-filter checkbox; a running search disables everything. */
@@ -296,17 +428,12 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         boolean on = batch
                 ? batchMinAreaCheckBox != null && batchMinAreaCheckBox.isSelected()
                 : searchMinAreaCheckBox != null && searchMinAreaCheckBox.isSelected();
-        int modes = modesOf(
-                batch ? batchSingleModeCheckBox : searchSingleModeCheckBox,
-                batch ? batchDualModeCheckBox : searchDualModeCheckBox,
-                batch ? batchGateModeCheckBox : searchGateModeCheckBox);
-        boolean oneMode = Integer.bitCount(modes) == 1;
         if (batch) {
             if (batchMinGroupAreaField != null) batchMinGroupAreaField.setEnabled(on);
-            if (batchAreaTypeComboBox != null) batchAreaTypeComboBox.setEnabled(on && oneMode);
+            if (batchAreaTypeComboBox != null) batchAreaTypeComboBox.setEnabled(on && batchAreaTypeComboBox.getItemCount() > 0);
         } else {
             if (searchMinGroupAreaField != null) searchMinGroupAreaField.setEnabled(on);
-            if (searchAreaTypeComboBox != null) searchAreaTypeComboBox.setEnabled(on && oneMode);
+            if (searchAreaTypeComboBox != null) searchAreaTypeComboBox.setEnabled(on && searchAreaTypeComboBox.getItemCount() > 0);
         }
     }
 
@@ -337,7 +464,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     private String formatGroupResult(int x, int z, int x2, int z2, int sx, int sz, int count,
                                      int area, int singleArea, int areaMax, int areaMaxX,
-                                     int areaMaxZ, int dx, int dz, boolean dual) {
+                                     int areaMaxZ, int dx, int dz, boolean dual, String monuments) {
         String oceanTypeKey = null;
         if (isBiomeCheckSelected()) {
             // dual: classify at the midpoint of the two dummy points
@@ -346,14 +473,14 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             oceanTypeKey = MonumentFinderBridge.oceanTypeLabel(formatContextSeed, formatContextMc, cx, cz);
         }
         return I18n.formatRow(formatContextSeed, x, z, x2, z2, sx, sz, count, area, singleArea,
-                areaMax, areaMaxX, areaMaxZ, dual, oceanTypeKey);
+                areaMax, areaMaxX, areaMaxZ, dual, oceanTypeKey, monuments);
     }
 
     private void fillPairLevelComboItems(JComboBox<String> combo) {
         int prevIndex = combo.getSelectedIndex();
         combo.removeAllItems();
         combo.addItem(getString("pairLevel.2"));
-        combo.addItem(getString("pairLevel.3"));
+        combo.addItem(getString("pairLevel.34"));
         combo.addItem(getString("pairLevel.4"));
         if (prevIndex >= 0 && prevIndex <= 2) {
             combo.setSelectedIndex(prevIndex);
@@ -434,6 +561,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 p.putBoolean("s.minAreaOn", searchMinAreaCheckBox.isSelected());
                 p.putInt("s.mode", modesOf(searchSingleModeCheckBox, searchDualModeCheckBox,
                         searchGateModeCheckBox));
+                putFilterMode(p, "s.filterMode", false);
             }
             if (squareSideCheckBox != null) {
                 p.putBoolean("s.squareOn", squareSideCheckBox.isSelected());
@@ -454,6 +582,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 p.putBoolean("b.minAreaOn", batchMinAreaCheckBox.isSelected());
                 p.putInt("b.mode", modesOf(batchSingleModeCheckBox, batchDualModeCheckBox,
                         batchGateModeCheckBox));
+                putFilterMode(p, "b.filterMode", true);
             }
             if (batchSquareSideCheckBox != null) {
                 p.putBoolean("b.squareOn", batchSquareSideCheckBox.isSelected());
@@ -481,7 +610,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             getBool(p, "s.biome", biomeCheckCheckBox);
             getBool(p, "s.minAreaOn", searchMinAreaCheckBox);
             getMode(p, "s.mode", searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox);
-            getCombo(p, "s.filter", searchAreaTypeComboBox);
+            getFilterMode(p, "s.filterMode", false);
             getBool(p, "s.squareOn", squareSideCheckBox);
             getText(p, "s.square", squareSideField);
             getText(p, "b.threads", batchThreadCountField);
@@ -495,7 +624,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
             getBool(p, "b.biome", batchBiomeCheckCheckBox);
             getBool(p, "b.minAreaOn", batchMinAreaCheckBox);
             getMode(p, "b.mode", batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox);
-            getCombo(p, "b.filter", batchAreaTypeComboBox);
+            getFilterMode(p, "b.filterMode", true);
             getBool(p, "b.squareOn", batchSquareSideCheckBox);
             getText(p, "b.square", batchSquareSideField);
         } catch (Throwable ignored) {
@@ -519,10 +648,11 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (single == null || dual == null || gate == null) {
             return;
         }
+        // stored as a bitmask: any combination of the three switches
         int mode = p.getInt(key, MonumentFinderBridge.SEARCH_SINGLE);
-        single.setSelected(mode == MonumentFinderBridge.SEARCH_SINGLE);
-        dual.setSelected(mode == MonumentFinderBridge.SEARCH_DUAL);
-        gate.setSelected(mode == MonumentFinderBridge.SEARCH_GATE);
+        single.setSelected((mode & MonumentFinderBridge.SEARCH_SINGLE) != 0);
+        dual.setSelected((mode & MonumentFinderBridge.SEARCH_DUAL) != 0);
+        gate.setSelected((mode & MonumentFinderBridge.SEARCH_GATE) != 0);
     }
 
     /** Area filter row and the search-mode switches are shown only for pair level 3/4. */
@@ -544,8 +674,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     }
 
     /**
-     * Area threshold for 3/4 groups: 0 when the filter is off (or for pair level 2), otherwise the
-     * field value in [6728, 13455]; -1 (invalid) makes the caller block the search.
+     * Area threshold for 3/4 groups: 0 when the filter is off (or for pair level 2), otherwise
+     * the field value in [6728, 13455]; -1 (invalid) makes the caller block the search.
      */
     private int readMinGroupArea(JComboBox<String> levelCombo, JTextField field, boolean enabled) {
         if (getSelectedPairLevel(levelCombo) < 3 || !enabled) {
@@ -570,7 +700,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         
         JPanel inputPanel = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.insets = new Insets(2, 5, 2, 5);
         gbc.anchor = GridBagConstraints.WEST;
 
         gbc.gridx = 0;
@@ -652,22 +782,9 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.weightx = 1.0;
         searchAreaPanel = new JPanel(new BorderLayout(4, 0));
-        searchAreaTypeComboBox = new JComboBox<>(new String[]{
-                getString("area.single"), getString("area.dual"), getString("area.gate")});
-        searchAreaTypeComboBox.addActionListener(e -> {
-            if (searchSingleModeCheckBox == null) {
-                return;
-            }
-            // picking an area type also enables that mode (the others stay as they are)
-            int idx = searchAreaTypeComboBox.getSelectedIndex();
-            if (idx == 0) {
-                searchSingleModeCheckBox.setSelected(true);
-            } else if (idx == 1) {
-                searchDualModeCheckBox.setSelected(true);
-            } else if (idx == 2) {
-                searchGateModeCheckBox.setSelected(true);
-            }
-        });
+        // Pure filter-basis selector: it never touches the search-mode switches below (the area
+        // the threshold is compared against is computed even when its switch is off).
+        searchAreaTypeComboBox = new JComboBox<>(); // filled from the mode switches
         searchAreaPanel.add(searchAreaTypeComboBox, BorderLayout.WEST);
         searchMinGroupAreaField = new JTextField(String.valueOf(DEFAULT_MIN_GROUP_AREA), 8);
         searchAreaPanel.add(searchMinGroupAreaField, BorderLayout.CENTER);
@@ -681,20 +798,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchMinXLabel.setFont(getLoadedFont());
         inputPanel.add(searchMinXLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        minXField = new JTextField(String.valueOf(DEFAULT_MIN_X), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        minXField = new JTextField(String.valueOf(DEFAULT_MIN_X), 12);
         minXField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(minXField, getString("label.minX").replace(":", ""));
             }
         });
-        inputPanel.add(minXField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel minXWrap = new JPanel(new BorderLayout(4, 0));
+        minXWrap.add(minXField, BorderLayout.CENTER);
         minXBlocksHintLabel = createBlocksHintLabel(minXField);
-        inputPanel.add(minXBlocksHintLabel, gbc);
+        minXWrap.add(minXBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(minXWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 6;
@@ -704,20 +819,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchMaxXLabel.setFont(getLoadedFont());
         inputPanel.add(searchMaxXLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        maxXField = new JTextField(String.valueOf(DEFAULT_MAX_X), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        maxXField = new JTextField(String.valueOf(DEFAULT_MAX_X), 12);
         maxXField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(maxXField, getString("label.maxX").replace(":", ""));
             }
         });
-        inputPanel.add(maxXField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel maxXWrap = new JPanel(new BorderLayout(4, 0));
+        maxXWrap.add(maxXField, BorderLayout.CENTER);
         maxXBlocksHintLabel = createBlocksHintLabel(maxXField);
-        inputPanel.add(maxXBlocksHintLabel, gbc);
+        maxXWrap.add(maxXBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(maxXWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 7;
@@ -727,20 +840,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchMinZLabel.setFont(getLoadedFont());
         inputPanel.add(searchMinZLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        minZField = new JTextField(String.valueOf(DEFAULT_MIN_Z), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        minZField = new JTextField(String.valueOf(DEFAULT_MIN_Z), 12);
         minZField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(minZField, getString("label.minZ").replace(":", ""));
             }
         });
-        inputPanel.add(minZField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel minZWrap = new JPanel(new BorderLayout(4, 0));
+        minZWrap.add(minZField, BorderLayout.CENTER);
         minZBlocksHintLabel = createBlocksHintLabel(minZField);
-        inputPanel.add(minZBlocksHintLabel, gbc);
+        minZWrap.add(minZBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(minZWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 8;
@@ -750,20 +861,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchMaxZLabel.setFont(getLoadedFont());
         inputPanel.add(searchMaxZLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        maxZField = new JTextField(String.valueOf(DEFAULT_MAX_Z), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        maxZField = new JTextField(String.valueOf(DEFAULT_MAX_Z), 12);
         maxZField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(maxZField, getString("label.maxZ").replace(":", ""));
             }
         });
-        inputPanel.add(maxZField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel maxZWrap = new JPanel(new BorderLayout(4, 0));
+        maxZWrap.add(maxZField, BorderLayout.CENTER);
         maxZBlocksHintLabel = createBlocksHintLabel(maxZField);
-        inputPanel.add(maxZBlocksHintLabel, gbc);
+        maxZWrap.add(maxZBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(maxZWrap, gbc);
 
         // 正方形区域边长（勾选后按中心 0,0 填入 min/max）
         gbc.gridx = 0;
@@ -777,9 +886,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         squareSideCheckBox.addActionListener(e -> onSquareSideModeToggled());
         inputPanel.add(squareSideCheckBox, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        squareSideField = new JTextField(String.valueOf(DEFAULT_SQUARE_SIDE), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        squareSideField = new JTextField(String.valueOf(DEFAULT_SQUARE_SIDE), 12);
         squareSideField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             public void changedUpdate(javax.swing.event.DocumentEvent e) {
                 applySquareSideToBounds();
@@ -798,12 +906,11 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 validateIntegerInput(squareSideField, getString("label.squareSide"));
             }
         });
-        inputPanel.add(squareSideField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel squareSideWrap = new JPanel(new BorderLayout(4, 0));
+        squareSideWrap.add(squareSideField, BorderLayout.CENTER);
         squareSideBlocksHintLabel = createBlocksHintLabel(squareSideField);
-        inputPanel.add(squareSideBlocksHintLabel, gbc);
+        squareSideWrap.add(squareSideBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(squareSideWrap, gbc);
         applyBoundFieldEnableState(true);
         applySquareSideToBounds();
 
@@ -846,7 +953,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         biomeCheckCheckBox.setSelected(true);
         inputPanel.add(biomeCheckCheckBox, gbc);
 
-        // Search mode for 3/4 groups: single dummy / dual dummy / single gate (exclusive)
+        // Search modes for 3/4 groups: single dummy / dual dummy / single gate (any combination)
         gbc.gridx = 0;
         gbc.gridy = 13;
         gbc.gridwidth = 2;
@@ -856,8 +963,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         for (JCheckBox box : new JCheckBox[]{searchSingleModeCheckBox, searchDualModeCheckBox,
                 searchGateModeCheckBox}) {
             box.setFont(getLoadedFont());
-            box.addActionListener(e -> syncAreaTypeWithMode(false,
-                    modesOf(searchSingleModeCheckBox, searchDualModeCheckBox, searchGateModeCheckBox)));
+            box.addActionListener(e -> syncAreaTypeCombo(false));
         }
         searchSingleModeCheckBox.setSelected(true);
         searchModePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
@@ -867,6 +973,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchModePanel.setVisible(false);
         inputPanel.add(searchModePanel, gbc);
         gbc.gridwidth = 1;
+        syncAreaTypeCombo(false); // dropdown offers exactly the enabled areas
 
         JPanel buttonPanel = new JPanel(new GridLayout(1, 0, 4, 2)); // all buttons stay visible when narrow
         searchStartButton = new JButton(getString("button.startSearch"));
@@ -942,12 +1049,24 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         searchColumnsButton.addActionListener(e -> showColumnPicker(searchResultTable, false));
         searchSortButton = new JButton(getString("button.sort"));
         searchSortButton.addActionListener(e -> sortSearchResults());
+        searchCheckAllButton = new JButton(getString("button.checkAllBiomes"));
+        searchCheckAllButton.addActionListener(e -> checkAllBiomes(false));
+        searchListBiomesButton = new JButton(getString("button.listBiomes"));
+        searchListBiomesButton.addActionListener(e -> listBiomesForRows(false));
         exportSortPanel.add(searchExportButton);
+        exportSortPanel.add(searchCheckAllButton);
+        exportSortPanel.add(searchListBiomesButton);
         exportSortPanel.add(searchCsvButton);
         exportSortPanel.add(searchColumnsButton);
         exportSortPanel.add(searchSortButton);
         searchRightPanel.add(scrollPane, BorderLayout.CENTER);
-        searchRightPanel.add(exportSortPanel, BorderLayout.SOUTH);
+        searchAfkHintLabel = new JLabel(getString("hint.afkPoint"));
+        searchAfkHintLabel.setFont(getLoadedFont().deriveFont(Font.PLAIN, 11f));
+        searchAfkHintLabel.setForeground(new Color(0x9A, 0x9A, 0x9A));
+        JPanel searchSouthPanel = new JPanel(new BorderLayout());
+        searchSouthPanel.add(exportSortPanel, BorderLayout.NORTH);
+        searchSouthPanel.add(searchAfkHintLabel, BorderLayout.SOUTH);
+        searchRightPanel.add(searchSouthPanel, BorderLayout.SOUTH);
         // keep the split pane from squeezing the export row out of the panel
         searchRightPanel.setMinimumSize(new Dimension(140, 140));
         scrollPane.setMinimumSize(new Dimension(0, 0));
@@ -1078,7 +1197,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private String formatBlocksHint(String regionText) {
         try {
             long region = Long.parseLong(regionText.trim());
-            long blocks = region * REGION_TO_BLOCKS;
+            long blocks = Math.abs(region * REGION_TO_BLOCKS);
             return getString("hint.blocks", String.format(java.util.Locale.US, "%,d", blocks));
         } catch (NumberFormatException e) {
             return "";
@@ -1096,6 +1215,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     private JLabel createBlocksHintLabel(JTextField field) {
         JLabel hintLabel = new JLabel();
         hintLabel.setFont(getLoadedFont());
+        hintLabel.setHorizontalAlignment(javax.swing.SwingConstants.RIGHT);
         updateBlocksHint(field, hintLabel);
         field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             public void changedUpdate(javax.swing.event.DocumentEvent e) {
@@ -1245,26 +1365,25 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     }
 
     /**
-     * 检查搜索区域的 region 面积是否在允许范围内。
-     * 面积 = (MaxX - MinX) * (MaxZ - MinZ)，超过 1024×1024 时弹出提示并拒绝搜索。
+     * 搜索区域需要用户确认时弹窗询问：面积超过 58594×58594（恰好等于不算），或范围超出世界边界。
+     * 确认后照常搜索（超出世界的部分由原生层裁掉）。
      *
-     * @return true 表示面积合法，可以继续搜索
+     * @return true 表示可以继续搜索
      */
     private boolean validateSearchArea(int minX, int maxX, int minZ, int maxZ) {
-        long width = (long) maxX - minX;
-        long height = (long) maxZ - minZ;
-        long limit = MonumentSearchRunner.MAX_SEARCH_REGION_AREA;
-        // Check each dimension first so the multiplication below cannot overflow.
-        boolean tooLarge = width > limit || height > limit || width * height > limit;
-        if (tooLarge) {
-            JOptionPane.showMessageDialog(
-                    this,
-                    getString("error.searchAreaTooLarge"),
-                    getString("prompt.error"),
-                    JOptionPane.ERROR_MESSAGE);
-            return false;
+        MonumentSearchRunner.SearchAreaVerdict verdict =
+                MonumentSearchRunner.classifySearchArea(minX, maxX, minZ, maxZ);
+        if (verdict == MonumentSearchRunner.SearchAreaVerdict.SEARCH) {
+            return true;
         }
-        return true;
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                getString(verdict == MonumentSearchRunner.SearchAreaVerdict.CONFIRM_OUTSIDE_WORLD
+                        ? "error.searchAreaOutsideWorld" : "error.searchAreaTooLarge"),
+                getString("prompt.warning"),
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE);
+        return choice == JOptionPane.YES_OPTION;
     }
 
     // Cache file for the most recently used seed
@@ -1294,7 +1413,67 @@ public class DoubleMonumentForFixedSeed extends JFrame {
 
     /** Builds a read-only results table: real column header (stays visible while scrolling). */
     private JTable createResultTable(ResultTableModel model, boolean batch) {
-        return ResultTable.createTable(model, batch, getLoadedFont());
+        JTable table = ResultTable.createTable(model, batch, getLoadedFont());
+        // a search without the biome check leaves the ocean cell blank: offer a per-row check
+        ResultTable.installOceanCheck(table, batch, getString("table.check"), this::checkOceanForRow);
+        return table;
+    }
+
+    /** Biome type of one row, computed on demand when the search skipped the biome check. */
+    private String checkOceanForRow(boolean batch, int row) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        if (row < 0 || row >= model.rows().size()) {
+            return null;
+        }
+        return OceanCheck.label(model.rows().get(row), formatContextMc);
+    }
+
+    /** Fills every still blank ocean cell of one result tab (one native call per row). */
+    private void checkAllBiomes(boolean batch) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        JButton button = batch ? batchCheckAllButton : searchCheckAllButton;
+        int[] rows = ResultTable.blankOceanRows(model, batch);
+        if (rows.length == 0 || button == null) {
+            return;
+        }
+        int column = ResultTable.modelColumn(ResultTable.OCEAN, batch);
+        String idleText = button.getText();
+        button.setEnabled(false);
+        button.setText(getString("button.checking"));
+        SwingWorker<List<Object[]>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<Object[]> doInBackground() {
+                List<Object[]> filled = new ArrayList<>();
+                for (int row : rows) {
+                    String[] record = model.rows().get(row);
+                    String label = OceanCheck.label(record, formatContextMc);
+                    if (label != null && !label.isBlank()) {
+                        filled.add(new Object[]{record, label});
+                    }
+                }
+                return filled;
+            }
+
+            @Override
+            protected void done() {
+                button.setText(idleText);
+                button.setEnabled(true);
+                try {
+                    List<Object[]> filled = get();
+                    // apply by identity: the rows may have been re-sorted while the worker ran
+                    for (Object[] item : filled) {
+                        String[] record = (String[]) item[0];
+                        int index = model.rows().indexOf(record);
+                        if (index >= 0) {
+                            model.setValueAt(item[1], index, column);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // cancelled or interrupted: keep whatever was already filled
+                }
+            }
+        };
+        worker.execute();
     }
 
     // Sort results by the recorded AFK point distance to origin (0,0), nearest first
@@ -1305,6 +1484,77 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         }
         rows.sort(Comparator.comparingLong(ResultTable::distanceSq));
         searchModel.refresh();
+    }
+
+    /**
+     * Replaces the ocean cell with the distinct biomes of the group's 58x58 spawn boxes (one
+     * around each monument): the selected rows, or every row when nothing is selected.
+     */
+    private void listBiomesForRows(boolean batch) {
+        ResultTableModel model = batch ? batchModel : searchModel;
+        JTable table = batch ? batchResultTable : searchResultTable;
+        JButton button = batch ? batchListBiomesButton : searchListBiomesButton;
+        int column = ResultTable.modelColumn(ResultTable.OCEAN, batch);
+        if (table == null || button == null || column < 0) {
+            return;
+        }
+        List<String[]> targets = new ArrayList<>();
+        int[] selected = table.getSelectedRows();
+        if (selected.length == 0) {
+            targets.addAll(model.rows());
+        } else {
+            for (int viewRow : selected) {
+                int row = table.convertRowIndexToModel(viewRow);
+                if (row >= 0 && row < model.rows().size()) {
+                    targets.add(model.rows().get(row));
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            return;
+        }
+        // It overwrites the ocean type of every row it touches and nothing but a new search
+        // brings that back, and "nothing selected" means the whole tab: say so first.
+        int answer = JOptionPane.showConfirmDialog(this,
+                getString("confirm.listBiomes", targets.size()),
+                getString("prompt.warning"), JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (answer != JOptionPane.YES_OPTION) {
+            return;
+        }
+        String idleText = button.getText();
+        button.setEnabled(false);
+        button.setText(getString("button.listing"));
+        SwingWorker<List<Object[]>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<Object[]> doInBackground() {
+                List<Object[]> filled = new ArrayList<>();
+                for (String[] record : targets) {
+                    String text = OceanCheck.biomeList(record, formatContextMc);
+                    if (text != null && !text.isBlank()) {
+                        filled.add(new Object[]{record, text});
+                    }
+                }
+                return filled;
+            }
+
+            @Override
+            protected void done() {
+                button.setText(idleText);
+                button.setEnabled(true);
+                try {
+                    for (Object[] item : get()) {
+                        String[] record = (String[]) item[0];
+                        int index = model.rows().indexOf(record);
+                        if (index >= 0) {
+                            model.setValueAt(item[1], index, column);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // cancelled: keep whatever was already written
+                }
+            }
+        };
+        worker.execute();
     }
 
     /** Clears the single-seed results (the header is the table's own column header). */
@@ -1544,7 +1794,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 return;
             }
             
-            // 搜索区域保护：region 面积过大时拒绝搜索
+            // 搜索区域保护：面积过大或超出世界边界时先确认
             if (!validateSearchArea(minX, maxX, minZ, maxZ)) {
                 return;
             }
@@ -1833,11 +2083,13 @@ public class DoubleMonumentForFixedSeed extends JFrame {
     /** Writes the columns currently shown in {@code table}, in display order. */
     private void writeCsv(JTable table, boolean includeHeader, File file) {
         StringBuilder sb = new StringBuilder();
+        // UTF-8 BOM: without it Excel on Chinese Windows reads the (Chinese) header as ANSI
+        sb.append('\uFEFF');
         if (includeHeader) {
-            sb.append(ResultTable.csvHeader(table)).append('\n');
+            sb.append(ResultTable.csvHeader(table)).append("\r\n");
         }
         for (int row = 0; row < table.getRowCount(); row++) {
-            sb.append(ResultTable.csvRow(table, row)).append('\n');
+            sb.append(ResultTable.csvRow(table, row)).append("\r\n");
         }
         try (PrintWriter writer = new PrintWriter(new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8))) {
             writer.print(sb);
@@ -1947,7 +2199,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         
         JPanel inputPanel = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.insets = new Insets(2, 5, 2, 5);
         gbc.anchor = GridBagConstraints.WEST;
 
         gbc.gridx = 0;
@@ -2037,22 +2289,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.weightx = 1.0;
         batchAreaPanel = new JPanel(new BorderLayout(4, 0));
-        batchAreaTypeComboBox = new JComboBox<>(new String[]{
-                getString("area.single"), getString("area.dual"), getString("area.gate")});
-        batchAreaTypeComboBox.addActionListener(e -> {
-            if (batchSingleModeCheckBox == null) {
-                return;
-            }
-            // picking an area type also enables that mode (the others stay as they are)
-            int idx = batchAreaTypeComboBox.getSelectedIndex();
-            if (idx == 0) {
-                batchSingleModeCheckBox.setSelected(true);
-            } else if (idx == 1) {
-                batchDualModeCheckBox.setSelected(true);
-            } else if (idx == 2) {
-                batchGateModeCheckBox.setSelected(true);
-            }
-        });
+        // Pure filter-basis selector: it never touches the search-mode switches below.
+        batchAreaTypeComboBox = new JComboBox<>(); // filled from the mode switches
         batchAreaPanel.add(batchAreaTypeComboBox, BorderLayout.WEST);
         batchMinGroupAreaField = new JTextField(String.valueOf(DEFAULT_MIN_GROUP_AREA), 8);
         batchAreaPanel.add(batchMinGroupAreaField, BorderLayout.CENTER);
@@ -2077,8 +2315,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         for (JCheckBox box : new JCheckBox[]{batchSingleModeCheckBox, batchDualModeCheckBox,
                 batchGateModeCheckBox}) {
             box.setFont(getLoadedFont());
-            box.addActionListener(e -> syncAreaTypeWithMode(true,
-                    modesOf(batchSingleModeCheckBox, batchDualModeCheckBox, batchGateModeCheckBox)));
+            box.addActionListener(e -> syncAreaTypeCombo(true));
         }
         batchSingleModeCheckBox.setSelected(true);
         batchModePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
@@ -2087,6 +2324,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchModePanel.add(batchGateModeCheckBox);
         batchModePanel.setVisible(false);
         inputPanel.add(batchModePanel, gbc);
+        syncAreaTypeCombo(true); // dropdown offers exactly the enabled areas
         gbc.gridwidth = 1;
 
         gbc.gridx = 0;
@@ -2097,20 +2335,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchMinXLabel.setFont(getLoadedFont());
         inputPanel.add(batchMinXLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        batchMinXField = new JTextField(String.valueOf(BATCH_DEFAULT_MIN_X), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        batchMinXField = new JTextField(String.valueOf(BATCH_DEFAULT_MIN_X), 12);
         batchMinXField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(batchMinXField, getString("label.minX").replace(":", ""));
             }
         });
-        inputPanel.add(batchMinXField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel batchMinXWrap = new JPanel(new BorderLayout(4, 0));
+        batchMinXWrap.add(batchMinXField, BorderLayout.CENTER);
         batchMinXBlocksHintLabel = createBlocksHintLabel(batchMinXField);
-        inputPanel.add(batchMinXBlocksHintLabel, gbc);
+        batchMinXWrap.add(batchMinXBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(batchMinXWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 7;
@@ -2120,20 +2356,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchMaxXLabel.setFont(getLoadedFont());
         inputPanel.add(batchMaxXLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        batchMaxXField = new JTextField(String.valueOf(BATCH_DEFAULT_MAX_X), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        batchMaxXField = new JTextField(String.valueOf(BATCH_DEFAULT_MAX_X), 12);
         batchMaxXField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(batchMaxXField, getString("label.maxX").replace(":", ""));
             }
         });
-        inputPanel.add(batchMaxXField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel batchMaxXWrap = new JPanel(new BorderLayout(4, 0));
+        batchMaxXWrap.add(batchMaxXField, BorderLayout.CENTER);
         batchMaxXBlocksHintLabel = createBlocksHintLabel(batchMaxXField);
-        inputPanel.add(batchMaxXBlocksHintLabel, gbc);
+        batchMaxXWrap.add(batchMaxXBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(batchMaxXWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 8;
@@ -2143,20 +2377,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchMinZLabel.setFont(getLoadedFont());
         inputPanel.add(batchMinZLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        batchMinZField = new JTextField(String.valueOf(BATCH_DEFAULT_MIN_Z), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        batchMinZField = new JTextField(String.valueOf(BATCH_DEFAULT_MIN_Z), 12);
         batchMinZField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(batchMinZField, getString("label.minZ").replace(":", ""));
             }
         });
-        inputPanel.add(batchMinZField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel batchMinZWrap = new JPanel(new BorderLayout(4, 0));
+        batchMinZWrap.add(batchMinZField, BorderLayout.CENTER);
         batchMinZBlocksHintLabel = createBlocksHintLabel(batchMinZField);
-        inputPanel.add(batchMinZBlocksHintLabel, gbc);
+        batchMinZWrap.add(batchMinZBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(batchMinZWrap, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 9;
@@ -2166,20 +2398,18 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchMaxZLabel.setFont(getLoadedFont());
         inputPanel.add(batchMaxZLabel, gbc);
         gbc.gridx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        batchMaxZField = new JTextField(String.valueOf(BATCH_DEFAULT_MAX_Z), 20);
+        gbc.fill = GridBagConstraints.NONE;
+        batchMaxZField = new JTextField(String.valueOf(BATCH_DEFAULT_MAX_Z), 12);
         batchMaxZField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent e) {
                 validateIntegerInput(batchMaxZField, getString("label.maxZ").replace(":", ""));
             }
         });
-        inputPanel.add(batchMaxZField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel batchMaxZWrap = new JPanel(new BorderLayout(4, 0));
+        batchMaxZWrap.add(batchMaxZField, BorderLayout.CENTER);
         batchMaxZBlocksHintLabel = createBlocksHintLabel(batchMaxZField);
-        inputPanel.add(batchMaxZBlocksHintLabel, gbc);
+        batchMaxZWrap.add(batchMaxZBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(batchMaxZWrap, gbc);
 
         // 正方形区域边长（勾选后按中心 0,0 填入 min/max）
         gbc.gridx = 0;
@@ -2214,12 +2444,11 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 validateIntegerInput(batchSquareSideField, getString("label.squareSide"));
             }
         });
-        inputPanel.add(batchSquareSideField, gbc);
-        gbc.gridx = 2;
-        gbc.fill = GridBagConstraints.NONE;
-        gbc.weightx = 0;
+        JPanel batchSquareSideWrap = new JPanel(new BorderLayout(4, 0));
+        batchSquareSideWrap.add(batchSquareSideField, BorderLayout.CENTER);
         batchSquareSideBlocksHintLabel = createBlocksHintLabel(batchSquareSideField);
-        inputPanel.add(batchSquareSideBlocksHintLabel, gbc);
+        batchSquareSideWrap.add(batchSquareSideBlocksHintLabel, BorderLayout.EAST);
+        inputPanel.add(batchSquareSideWrap, gbc);
         applyBatchBoundFieldEnableState(true);
         applyBatchSquareSideToBounds();
 
@@ -2300,13 +2529,25 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         batchColumnsButton.addActionListener(e -> showColumnPicker(batchResultTable, true));
         batchSortButton = new JButton(getString("button.sort"));
         batchSortButton.addActionListener(e -> sortBatchResults());
+        batchCheckAllButton = new JButton(getString("button.checkAllBiomes"));
+        batchCheckAllButton.addActionListener(e -> checkAllBiomes(true));
+        batchListBiomesButton = new JButton(getString("button.listBiomes"));
+        batchListBiomesButton.addActionListener(e -> listBiomesForRows(true));
         exportSortPanel.add(batchExportFullButton);
+        exportSortPanel.add(batchCheckAllButton);
+        exportSortPanel.add(batchListBiomesButton);
         exportSortPanel.add(batchExportSeedsButton);
         exportSortPanel.add(batchCsvButton);
         exportSortPanel.add(batchColumnsButton);
         exportSortPanel.add(batchSortButton);
         batchRightPanel.add(scrollPane, BorderLayout.CENTER);
-        batchRightPanel.add(exportSortPanel, BorderLayout.SOUTH);
+        batchAfkHintLabel = new JLabel(getString("hint.afkPoint"));
+        batchAfkHintLabel.setFont(getLoadedFont().deriveFont(Font.PLAIN, 11f));
+        batchAfkHintLabel.setForeground(new Color(0x9A, 0x9A, 0x9A));
+        JPanel batchSouthPanel = new JPanel(new BorderLayout());
+        batchSouthPanel.add(exportSortPanel, BorderLayout.NORTH);
+        batchSouthPanel.add(batchAfkHintLabel, BorderLayout.SOUTH);
+        batchRightPanel.add(batchSouthPanel, BorderLayout.SOUTH);
         // keep the split pane from squeezing the export row out of the panel
         batchRightPanel.setMinimumSize(new Dimension(140, 140));
         scrollPane.setMinimumSize(new Dimension(0, 0));
@@ -2476,7 +2717,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
                 JOptionPane.showMessageDialog(this, getString("error.minZGreaterThanMaxZ"), getString("prompt.error"), JOptionPane.ERROR_MESSAGE);
                 return;
             }
-            // 搜索区域保护：region 面积过大时拒绝搜索
+            // 搜索区域保护：面积过大或超出世界边界时先确认
             if (!validateSearchArea(minX, maxX, minZ, maxZ)) {
                 return;
             }
@@ -2935,6 +3176,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (searchVersionLabel != null) searchVersionLabel.setText(getString("label.mcVersion"));
         if (searchPairLevelLabel != null) searchPairLevelLabel.setText(getString("label.pairLevel"));
         if (pairLevelComboBox != null) fillPairLevelComboItems(pairLevelComboBox);
+        syncAreaTypeCombo(false);
         if (searchMinGroupAreaLabel != null) searchMinGroupAreaLabel.setText(getString("label.minGroupArea"));
         if (searchMinXLabel != null) searchMinXLabel.setText(getString("label.minX"));
         if (searchMaxXLabel != null) searchMaxXLabel.setText(getString("label.maxX"));
@@ -2956,6 +3198,12 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         }
         if (biomeCheckCheckBox != null) {
             biomeCheckCheckBox.setText(getString("check.biomeCheck"));
+        }
+        if (searchAfkHintLabel != null) {
+            searchAfkHintLabel.setText(getString("hint.afkPoint"));
+        }
+        if (batchAfkHintLabel != null) {
+            batchAfkHintLabel.setText(getString("hint.afkPoint"));
         }
         if (searchMinAreaCheckBox != null) {
             searchMinAreaCheckBox.setText(getString("check.minArea"));
@@ -2983,6 +3231,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (searchStopButton != null) searchStopButton.setText(getString("button.stop"));
         if (searchResetButton != null) searchResetButton.setText(getString("button.reset"));
         if (searchExportButton != null) searchExportButton.setText(getString("button.export"));
+        if (searchCheckAllButton != null) searchCheckAllButton.setText(getString("button.checkAllBiomes"));
+        if (searchListBiomesButton != null) searchListBiomesButton.setText(getString("button.listBiomes"));
         if (searchSortButton != null) searchSortButton.setText(getString("button.sort"));
         if (searchProgressBar != null && !isSearchRunning) {
             searchProgressBar.setString(getString("progress.initial"));
@@ -3007,6 +3257,7 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (batchVersionLabel != null) batchVersionLabel.setText(getString("label.mcVersion"));
         if (batchPairLevelLabel != null) batchPairLevelLabel.setText(getString("label.pairLevel"));
         if (batchPairLevelComboBox != null) fillPairLevelComboItems(batchPairLevelComboBox);
+        syncAreaTypeCombo(true);
         if (batchMinXLabel != null) batchMinXLabel.setText(getString("label.minX"));
         if (batchMaxXLabel != null) batchMaxXLabel.setText(getString("label.maxX"));
         if (batchMinZLabel != null) batchMinZLabel.setText(getString("label.minZ"));
@@ -3028,6 +3279,8 @@ public class DoubleMonumentForFixedSeed extends JFrame {
         if (batchStopButton != null) batchStopButton.setText(getString("button.stop"));
         if (batchResetButton != null) batchResetButton.setText(getString("button.reset"));
         if (batchExportFullButton != null) batchExportFullButton.setText(getString("button.exportFull"));
+        if (batchCheckAllButton != null) batchCheckAllButton.setText(getString("button.checkAllBiomes"));
+        if (batchListBiomesButton != null) batchListBiomesButton.setText(getString("button.listBiomes"));
         if (batchExportSeedsButton != null) batchExportSeedsButton.setText(getString("button.exportSeeds"));
         if (batchSortButton != null) batchSortButton.setText(getString("button.sort"));
         if (batchProgressBar != null && !isBatchSearchRunning) {
